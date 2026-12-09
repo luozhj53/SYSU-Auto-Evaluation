@@ -3,11 +3,11 @@
 // @name:en            SYSU Auto Evaluation
 // @name:zh            中大自动评教
 // @namespace          https://github.com/luozhj53/sysu-auto-evaluation
-// @version            1.3.1
-// @description        中山大学评教系统学生自动评教脚本（支持预设好评轮换、多教师独立生成与可选大模型生成独特简短评语）
-// @description:en     Automatic Script for Student Evaluation from Academic Affairs System of Sun Yat-sen University (Supports preset praise rotation, multi-teacher handling, and optional LLM comments)
-// @description:zh     中山大学评教系统学生自动评教脚本（支持预设好评轮换、多教师独立生成与可选大模型生成独特简短评语）
-// @description:zh-cn  中山大学评教系统学生自动评教脚本（支持预设好评轮换、多教师独立生成与可选大模型生成独特简短评语）
+// @version            1.4.0
+// @description        中山大学评教系统学生自动评教脚本（客观题默认全好评、主观题默认留空，可选配置 API Key 由大模型生成教师评价与课程建议）
+// @description:en     Automatic Script for Student Evaluation from Academic Affairs System of Sun Yat-sen University (Optional API Key for LLM teacher comments and course suggestions)
+// @description:zh     中山大学评教系统学生自动评教脚本（客观题默认全好评、主观题默认留空，可选配置 API Key 由大模型生成教师评价与课程建议）
+// @description:zh-cn  中山大学评教系统学生自动评教脚本（客观题默认全好评、主观题默认留空，可选配置 API Key 由大模型生成教师评价与课程建议）
 // @author             luozhj53 (Based on the work of KumaTea)
 // @match              https://pjxt.sysu.edu.cn/*
 // @require            https://unpkg.com/sweetalert@2.1.2/dist/sweetalert.min.js
@@ -55,22 +55,8 @@
     commentCfg: 'auto_eval_comment_config',
     recentComments: 'auto_eval_recent_comments',
     recentTeachers: 'auto_eval_recent_teachers',
-    presetBag: 'auto_eval_preset_bag',
     currentCourse: 'auto_eval_current_course',
   };
-
-  const DEFAULT_PRESET_PRAISES = [
-    '老师授课认真负责，教学重难点突出，讲解清晰流畅，收获很大，感谢老师的悉心指导！',
-    '课堂氛围轻松活跃，老师备课充分、条理分明，能耐心解答同学疑问，非常棒的课程体验。',
-    '老师治学严谨，对课程内容把握深入透彻，启发式教学让人印象深刻，受益匪浅。',
-    '课程结构安排合理，老师讲解生动细致，注重理论与实际结合，能够充分调动课堂积极性。',
-    '老师和蔼可亲、敬业认真，每次课都准备得很用心，课后答疑也很及时，感谢老师一学期的辛勤付出！',
-    '教学思路非常清晰，重点难点讲得通俗易懂，作业与课程内容衔接紧密，对我的学习帮助很大。',
-    '老师专业素养高，讲课节奏把握得恰到好处，既有知识深度又富有趣味性，是一门很值得推荐的好课。',
-    '老师非常有耐心，善于引导同学们独立思考，课堂互动良好，这学期学到了很多实用的知识。',
-    '备课认真细致，课件详实有条理，老师讲授耐心透彻，让我对这门学科产生了更浓厚的兴趣。',
-    '老师教学态度端正、热情投入，对学生要求严格又充满关怀，真心感谢老师的教导与帮助！',
-  ];
 
   // 各家当前高性价比主力模型预设与接口协议
   const LLM_PROVIDERS = {
@@ -95,13 +81,11 @@
 
   const DEFAULT_COMMENT_CONFIG = {
     useAI: false,
-    usePresets: false,
     provider: 'deepseek',
     apiKey: '',
     baseUrl: LLM_PROVIDERS.deepseek.baseUrl,
     model: LLM_PROVIDERS.deepseek.model,
     thinkingLevel: 'off',
-    presets: DEFAULT_PRESET_PRAISES.slice(),
   };
 
   const TEACHER_FOCUS_HINTS = [
@@ -223,11 +207,6 @@
   };
 
   const Settings = {
-    parsePresets(raw) {
-      if (!raw) return DEFAULT_PRESET_PRAISES.slice();
-      const lines = String(raw).split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-      return lines.length ? lines : DEFAULT_PRESET_PRAISES.slice();
-    },
     resolveThinkingLevel(cfg) {
       const lv = cfg && cfg.thinkingLevel;
       return THINKING_LEVELS[lv] ? lv : DEFAULT_COMMENT_CONFIG.thinkingLevel;
@@ -236,19 +215,14 @@
       const merged = Object.assign({}, DEFAULT_COMMENT_CONFIG, Storage.getJSON(KEYS.commentCfg, null) || {});
       merged.provider = LLM_PROVIDERS[merged.provider] ? merged.provider : 'custom';
       merged.useAI = Boolean(merged.useAI);
-      merged.usePresets = Boolean(merged.usePresets);
       merged.apiKey = typeof merged.apiKey === 'string' ? merged.apiKey.trim() : '';
       merged.baseUrl = typeof merged.baseUrl === 'string' ? merged.baseUrl.trim() : '';
       merged.model = typeof merged.model === 'string' ? merged.model.trim() : '';
       merged.thinkingLevel = this.resolveThinkingLevel(merged);
-      const cleaned = Array.isArray(merged.presets) ? merged.presets.map(s => String(s || '').trim()).filter(Boolean) : [];
-      merged.presets = cleaned.length ? cleaned : DEFAULT_PRESET_PRAISES.slice();
       return merged;
     },
     save(partial) {
       const next = Object.assign({}, this.load(), partial || {});
-      const cleaned = Array.isArray(next.presets) ? next.presets.map(s => String(s || '').trim()).filter(Boolean) : [];
-      next.presets = cleaned.length ? cleaned : DEFAULT_PRESET_PRAISES.slice();
       next.thinkingLevel = this.resolveThinkingLevel(next);
       Storage.setJSON(KEYS.commentCfg, next);
       return next;
@@ -256,21 +230,6 @@
     isAIReady(cfg) {
       const c = cfg || this.load();
       return Boolean(c.useAI && c.apiKey && c.baseUrl && c.model);
-    },
-    pickPreset(presets, usedInPage, maxLen) {
-      const pool = (Array.isArray(presets) && presets.length) ? presets : DEFAULT_PRESET_PRAISES;
-      let bag = Storage.getJSON(KEYS.presetBag, []);
-      bag = Array.isArray(bag) ? bag.filter(i => Number.isInteger(i) && i >= 0 && i < pool.length) : [];
-      if (bag.length === 0) bag = shuffle(pool.map((_, i) => i));
-
-      let pickPos = 0;
-      if (usedInPage && usedInPage.size > 0 && pool.length > 1) {
-        const freshPos = bag.findIndex(i => !usedInPage.has(pool[i]));
-        if (freshPos !== -1) pickPos = freshPos;
-      }
-      const chosenIdx = bag.splice(pickPos, 1)[0];
-      Storage.setJSON(KEYS.presetBag, bag);
-      return fitMaxLength(pool[chosenIdx], maxLen);
     },
   };
 
@@ -1204,7 +1163,7 @@
       return items;
     }
 
-    async function fillCourseSuggestion(item, cfg, pageCtx, recent, usedInPage) {
+    async function fillCourseSuggestion(item, cfg, pageCtx, recent) {
       RunState.setDetail('AI 生成课程正面寄语...');
       RunState.keepAlive();
       try {
@@ -1215,7 +1174,6 @@
           item.maxLength
         );
         DOM.setEditorValue(item.target, text);
-        usedInPage.add(text);
         recent.push(text);
         RunState.pushRecentComment(text);
         RunState.setDetail('AI 课程寄语已填入');
@@ -1229,47 +1187,31 @@
       }
     }
 
-    async function fillTeacherEval(item, step, cfg, aiEnabled, presetsEnabled, pageCtx, recent, usedInPage) {
+    async function fillTeacherEval(item, step, cfg, pageCtx, recent) {
       const teacherTag = item.resolvedTeacherName ? ` · ${item.resolvedTeacherName}` : '';
-      let comment = '';
-
-      if (aiEnabled) {
-        RunState.setDetail(`AI 生成教师评语 (${step.index}/${step.total})${teacherTag}...`);
-        RunState.keepAlive();
-        try {
-          comment = await LLMClient.generate(cfg, {
-            kind: 'teacher_eval',
-            courseName: pageCtx.courseName,
-            teacherName: item.resolvedTeacherName,
-            questionPrompt: item.questionPrompt,
-            focusHint: step.focusHint,
-          }, recent, item.maxLength);
-          RunState.setDetail(`AI 教师评语已填入 (${step.index}/${step.total})`);
-        } catch (e) {
-          if (!presetsEnabled) {
-            console.warn(`[AutoEval] AI 评语失败${teacherTag}且已关闭预设兜底，保持留空:`, e);
-            RunState.setDetail('AI 异常，已按设置留空');
-            RunState.keepAlive();
-            return false;
-          }
-          console.warn(`[AutoEval] AI 评语失败${teacherTag}，回退至预设好评:`, e);
-          comment = Settings.pickPreset(cfg.presets, usedInPage, item.maxLength);
-          RunState.setDetail('AI 异常，已用预设兜底');
-        }
-        RunState.keepAlive();
-      } else if (presetsEnabled) {
-        comment = Settings.pickPreset(cfg.presets, usedInPage, item.maxLength);
-        RunState.setDetail(`已填入预设教师评语 (${step.index}/${step.total})`);
-      } else {
+      RunState.setDetail(`AI 生成教师评语 (${step.index}/${step.total})${teacherTag}...`);
+      RunState.keepAlive();
+      try {
+        const comment = await LLMClient.generate(cfg, {
+          kind: 'teacher_eval',
+          courseName: pageCtx.courseName,
+          teacherName: item.resolvedTeacherName,
+          questionPrompt: item.questionPrompt,
+          focusHint: step.focusHint,
+        }, recent, item.maxLength);
+        DOM.setEditorValue(item.target, comment);
+        if (item.resolvedTeacherName) RunState.pushSeenTeacher(item.resolvedTeacherName);
+        recent.push(comment);
+        RunState.pushRecentComment(comment);
+        RunState.setDetail(`AI 教师评语已填入 (${step.index}/${step.total})`);
+        return true;
+      } catch (e) {
+        console.warn(`[AutoEval] AI 教师评语失败${teacherTag}，保持留空:`, e);
+        RunState.setDetail('AI 异常，已保持留空');
         return false;
+      } finally {
+        RunState.keepAlive();
       }
-
-      DOM.setEditorValue(item.target, comment);
-      if (item.resolvedTeacherName) RunState.pushSeenTeacher(item.resolvedTeacherName);
-      usedInPage.add(comment);
-      recent.push(comment);
-      RunState.pushRecentComment(comment);
-      return true;
     }
 
     async function waitTinyMceReady(doc) {
@@ -1289,18 +1231,14 @@
       if (!emptyEditors.length) return 0;
 
       const cfg = Settings.load();
-      const aiEnabled = Settings.isAIReady(cfg);
-      const presetsEnabled = Boolean(cfg.usePresets);
-
-      if (!aiEnabled && !presetsEnabled) {
-        console.log('[AutoEval] 已关闭 AI 与预设好评填充，所有主观简答题均保持留空。');
-        RunState.setDetail('主观题已按设置全部留空');
+      if (!Settings.isAIReady(cfg)) {
+        console.log('[AutoEval] 未启用大模型或未配置 API Key，所有主观简答题均保持留空。');
+        RunState.setDetail('主观题保持留空');
         return 0;
       }
 
       const pageCtx = extractPageContext(doc);
       const recent = RunState.getRecentComments();
-      const usedInPage = new Set();
       const items = classifyEditors(emptyEditors, pageCtx, doc);
       console.log('[AutoEval] 识别到空白主观题:', items.map(it => `${it.target.type}:${it.kind}(${it.questionPrompt.slice(0, 24)})`).join(' | '));
 
@@ -1312,19 +1250,16 @@
 
       for (const item of items) {
         if (!RunState.isRunning()) break;
+        if (aiCallCount > 0) await sleep(350);
+        aiCallCount++;
+
         if (item.kind === 'course_suggestion') {
-          if (aiEnabled) {
-            if (aiCallCount > 0) await sleep(350);
-            aiCallCount++;
-            if (await fillCourseSuggestion(item, cfg, pageCtx, recent, usedInPage)) filledCount++;
-          }
-          continue;
+          if (await fillCourseSuggestion(item, cfg, pageCtx, recent)) filledCount++;
+        } else {
+          teacherIdx++;
+          const step = { index: teacherIdx, total: teacherTotal, focusHint: focusOrder[(teacherIdx - 1) % focusOrder.length] };
+          if (await fillTeacherEval(item, step, cfg, pageCtx, recent)) filledCount++;
         }
-        teacherIdx++;
-        if (aiEnabled && aiCallCount > 0) await sleep(350);
-        if (aiEnabled) aiCallCount++;
-        const step = { index: teacherIdx, total: teacherTotal, focusHint: focusOrder[(teacherIdx - 1) % focusOrder.length] };
-        if (await fillTeacherEval(item, step, cfg, aiEnabled, presetsEnabled, pageCtx, recent, usedInPage)) filledCount++;
       }
       return filledCount;
     }
@@ -1537,9 +1472,7 @@
       #auto-eval-panel .ae-label { color: #6b7280; margin-bottom: 3px; }
       #auto-eval-panel .ae-link-btn { background: none; border: none; color: #1a7f5a; font-size: 11px; padding: 0; margin: 0; cursor: pointer; user-select: none; }
       #auto-eval-panel .ae-input { width: 100%; height: 30px; margin: 0; padding: 4px 8px; border: 1px solid #d1ddd7; border-radius: 6px; font-size: 12px; color: #1f2937; background: #fff; }
-      #auto-eval-panel .ae-sep { border-top: 1px solid #eef3f0; padding-top: 9px; margin: 8px 0; }
-      #auto-eval-panel .ae-textarea { width: 100%; padding: 6px 8px; border: 1px solid #d1ddd7; border-radius: 6px; font-size: 11px; line-height: 1.5; color: #1f2937; resize: vertical; background: #fff; }
-      #auto-eval-panel .ae-caption { font-size: 11px; color: #6b7280; margin-top: 3px; line-height: 1.45; }
+      #auto-eval-panel .ae-caption { font-size: 11px; color: #6b7280; margin-top: 4px; line-height: 1.45; }
       #auto-eval-panel .ae-actions { display: flex; gap: 8px; margin-top: 10px; }
       #auto-eval-panel .ae-btn-outline { flex: 1; padding: 6px 0; background: #fff; color: #1a7f5a; border: 1px solid #1a7f5a; border-radius: 6px; font-size: 12px; cursor: pointer; user-select: none; }
       #auto-eval-panel .ae-btn-solid { flex: 1; padding: 6px 0; background: #1a7f5a; color: #fff; border: 1px solid #1a7f5a; border-radius: 6px; font-size: 12px; font-weight: 500; cursor: pointer; user-select: none; }
@@ -1593,12 +1526,12 @@
           <div id="eval-status" class="ae-status">等待开始...</div>
           <div id="eval-mode-hint" class="ae-hint"></div>
           <button id="eval-start-btn" class="ae-btn-primary" type="button">开始评教</button>
-          <button id="eval-settings-toggle" class="ae-btn-toggle" type="button">评语与 AI 设置 ▾</button>
+          <button id="eval-settings-toggle" class="ae-btn-toggle" type="button">AI 评语设置 ▾</button>
 
           <div id="eval-settings-drawer" class="ae-drawer">
             <label class="ae-check ae-field">
               <input id="eval-ai-enabled" type="checkbox" />
-              <span>启用大模型生成独特短评（可选）</span>
+              <span>启用大模型填写主观题（可选）</span>
             </label>
             <div class="ae-field">
               <div class="ae-label">模型服务商</div>
@@ -1606,7 +1539,7 @@
             </div>
             <div class="ae-field">
               <div class="ae-row">
-                <span style="color:#6b7280;">API Key（留空则不调用 AI）</span>
+                <span style="color:#6b7280;">API Key（留空则主观题保持留空）</span>
                 <button id="eval-key-visibility" class="ae-link-btn" type="button">显示</button>
               </div>
               <input id="eval-ai-key" class="ae-input" type="password" autocomplete="off" placeholder="sk-...（可选）" />
@@ -1623,19 +1556,7 @@
               <div class="ae-label">接口地址 (Base URL)</div>
               <input id="eval-ai-baseurl" class="ae-input" type="text" placeholder="https://api.deepseek.com/v1" />
             </div>
-            <div class="ae-sep">
-              <div class="ae-row" style="margin-bottom:4px;">
-                <label class="ae-check">
-                  <input id="eval-presets-enabled" type="checkbox" />
-                  <span>启用预设好评（关则留空）</span>
-                </label>
-                <button id="eval-reset-presets" class="ae-link-btn" type="button">恢复默认</button>
-              </div>
-              <div id="eval-presets-box">
-                <textarea id="eval-presets-input" class="ae-textarea" rows="3"></textarea>
-                <div class="ae-caption">每行一条（仅用于教师评价；“对课程的希望和建议”在启用 AI 时生成正面寄语，未开 AI 保持留空）；两项全关则全部简答题留空。</div>
-              </div>
-            </div>
+            <div class="ae-caption">开启并配置 API Key 后将自动生成教师评价与正面课程建议；未配置或请求异常时所有主观题保持留空。</div>
             <div class="ae-actions">
               <button id="eval-test-ai-btn" class="ae-btn-outline" type="button">测试生成</button>
               <button id="eval-save-cfg-btn" class="ae-btn-solid" type="button">保存设置</button>
@@ -1664,10 +1585,6 @@
         model: $('eval-ai-model'),
         thinking: $('eval-ai-thinking'),
         baseUrl: $('eval-ai-baseurl'),
-        presetsEnabled: $('eval-presets-enabled'),
-        presetsBox: $('eval-presets-box'),
-        presetsInput: $('eval-presets-input'),
-        resetPresets: $('eval-reset-presets'),
         testBtn: $('eval-test-ai-btn'),
         saveBtn: $('eval-save-cfg-btn'),
         feedback: $('eval-cfg-feedback'),
@@ -1706,7 +1623,7 @@
         ui.miniBtn.textContent = card.classList.toggle('is-mini') ? '+' : '−';
       });
       ui.toggleBtn.addEventListener('click', () => {
-        ui.toggleBtn.textContent = card.classList.toggle('is-open') ? '收起评语设置 ▴' : '评语与 AI 设置 ▾';
+        ui.toggleBtn.textContent = card.classList.toggle('is-open') ? '收起 AI 设置 ▴' : 'AI 评语设置 ▾';
       });
       ui.provider.addEventListener('change', () => {
         const p = LLM_PROVIDERS[ui.provider.value];
@@ -1725,23 +1642,16 @@
         ui.apiKey.type = hide ? 'password' : 'text';
         ui.keyVis.textContent = hide ? '显示' : '隐藏';
       });
-      ui.presetsEnabled.addEventListener('change', ctl.syncPresetsDim);
-      ui.resetPresets.addEventListener('click', () => {
-        ui.presetsInput.value = DEFAULT_PRESET_PRAISES.join('\n');
-        ctl.showFeedback(`已恢复 ${DEFAULT_PRESET_PRAISES.length} 条默认好评（点击“保存设置”生效）。`);
-      });
 
       ui.saveBtn.addEventListener('click', () => {
         const saved = ctl.saveForm();
         if (Settings.isAIReady(saved)) {
           const tShort = THINKING_LEVELS[saved.thinkingLevel].shortLabel;
-          ctl.showFeedback(`已保存：将使用 ${saved.model}（${tShort}）生成独特短评，${saved.usePresets ? `异常时回退 ${saved.presets.length} 条预设` : '异常时保持留空'}。`);
-        } else if (!saved.usePresets) {
-          ctl.showFeedback('已保存：已关闭 AI 与预设好评，所有主观简答题将全部留空。');
+          ctl.showFeedback(`已保存：将使用 ${saved.model}（${tShort}）生成教师评价与课程建议，异常时保持留空。`);
         } else if (saved.useAI && !saved.apiKey) {
-          ctl.showFeedback(`已保存：暂未填写 API Key，将自动使用 ${saved.presets.length} 条预设好评轮换。`);
+          ctl.showFeedback('已保存：尚未填写 API Key，所有主观题将保持留空。');
         } else {
-          ctl.showFeedback(`已保存：将随机轮换 ${saved.presets.length} 条预设好评。`);
+          ctl.showFeedback('已保存：未启用大模型，所有主观题将保持留空。');
         }
       });
 
@@ -1780,9 +1690,9 @@
         const active = ctl.saveForm();
         const tShort = THINKING_LEVELS[active.thinkingLevel].shortLabel;
         const desc = Settings.isAIReady(active)
-          ? `大模型生成（${active.model} · ${tShort}，${active.usePresets ? '失败回退预设' : '失败保持留空'}）`
-          : (active.usePresets ? `预设好评随机轮换（共 ${active.presets.length} 条，课程建议留空）` : '主观题全部留空（不填写任何评价文本框）');
-        if (confirm(`请确保已切换到评教首页（任务分类列表页）！\n当前评语模式：${desc}\n\n点击“确定”开始自动评教。`)) {
+          ? `大模型生成（${active.model} · ${tShort}，失败保持留空）`
+          : '主观题全部留空（未配置或未启用 API Key）';
+        if (confirm(`请确保已切换到评教首页（任务分类列表页）！\n当前主观题模式：${desc}\n\n点击“确定”开始自动评教。`)) {
           RunState.clearSessionCaches();
           RunState.set('running');
           RunState.setCount(0);
@@ -1799,7 +1709,6 @@
       const card = createPanelElement(doc, cfg);
       const ui = queryRefs(doc);
 
-      const syncPresetsDim = () => { ui.presetsBox.style.opacity = ui.presetsEnabled.checked ? '1' : '0.5'; };
       const showFeedback = (msg, isErr = false) => {
         ui.feedback.style.display = 'block';
         ui.feedback.textContent = msg;
@@ -1812,16 +1721,13 @@
         const c = Settings.load();
         if (Settings.isAIReady(c)) {
           const tShort = THINKING_LEVELS[Settings.resolveThinkingLevel(c)].shortLabel;
-          ui.modeHint.textContent = `评语：${c.usePresets ? 'AI' : '仅 AI'} · ${c.model}（${tShort}）`;
+          ui.modeHint.textContent = `主观题：AI · ${c.model}（${tShort}）`;
           ui.modeHint.style.color = '#1a7f5a';
-        } else if (!c.usePresets) {
-          ui.modeHint.textContent = '评语：主观题全部留空';
-          ui.modeHint.style.color = '#6b7280';
         } else if (c.useAI && !c.apiKey) {
-          ui.modeHint.textContent = `评语：未填 Key，自动用预设 (${c.presets.length} 条)`;
+          ui.modeHint.textContent = '主观题：未填 Key，保持留空';
           ui.modeHint.style.color = '#9a6700';
         } else {
-          ui.modeHint.textContent = `评语：预设好评轮换 (${c.presets.length} 条)`;
+          ui.modeHint.textContent = '主观题：默认留空';
           ui.modeHint.style.color = '#6b7280';
         }
       };
@@ -1844,30 +1750,24 @@
       const saveForm = () => {
         const saved = Settings.save({
           useAI: ui.aiEnabled.checked,
-          usePresets: ui.presetsEnabled.checked,
           provider: ui.provider.value,
           apiKey: ui.apiKey.value.trim(),
           model: ui.model.value.trim(),
           thinkingLevel: ui.thinking.value,
           baseUrl: ui.baseUrl.value.trim(),
-          presets: Settings.parsePresets(ui.presetsInput.value),
         });
-        Storage.setJSON(KEYS.presetBag, []);
         renderModeHint(RunState.get());
         return saved;
       };
 
       ui.aiEnabled.checked = cfg.useAI;
-      ui.presetsEnabled.checked = cfg.usePresets;
       ui.provider.value = cfg.provider;
       ui.apiKey.value = cfg.apiKey;
       ui.model.value = cfg.model;
       ui.thinking.value = cfg.thinkingLevel;
       ui.baseUrl.value = cfg.baseUrl;
-      ui.presetsInput.value = cfg.presets.join('\n');
-      syncPresetsDim();
 
-      bindEvents(doc, card, ui, cfg, { syncPresetsDim, showFeedback, renderState, saveForm });
+      bindEvents(doc, card, ui, cfg, { showFeedback, renderState, saveForm });
       startWatchdog(renderState);
       renderState(RunState.get());
     }
