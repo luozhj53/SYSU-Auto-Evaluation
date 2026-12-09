@@ -3,7 +3,7 @@
 // @name:en            SYSU Auto Evaluation
 // @name:zh            中大自动评教
 // @namespace          https://github.com/luozhj53/sysu-auto-evaluation
-// @version            1.1.2
+// @version            1.2.0
 // @description        中山大学评教系统学生自动评教脚本（支持预设好评轮换与可选大模型生成独特简短评语）
 // @description:en     Automatic Script for Student Evaluation from Academic Affairs System of Sun Yat-sen University (Supports preset praise rotation and optional LLM comment generation)
 // @description:zh     中山大学评教系统学生自动评教脚本（支持预设好评轮换与可选大模型生成独特简短评语）
@@ -145,6 +145,14 @@ const LLM_FOCUS_HINTS = [
   '侧重课程带来的知识收获与启发',
   '侧重讲课节奏舒适与重难点把握',
   '侧重理论结合实例与良好学习体验',
+];
+
+const LLM_COURSE_SUGGESTION_HINTS = [
+  '高度认可课程整体质量与知识体系，表达收获满满并希望这门好课一直保持这样高水准办下去',
+  '赞赏课程内容充实生动、节奏舒适，表示学完非常有成就感，祝愿课程越办越好',
+  '肯定课程设计用心、兼具深度与实用性，表示非常喜欢这门课，希望继续保持现有优良特色',
+  '感谢课程带来的思维启发与扎实收获，表示这是一门很值得推荐的好课，期待课程越办越出色',
+  '赞扬课程结构清晰、学习体验极佳，表示非常满意，希望今后继续保持这份高水准',
 ];
 
 let backAttempts = 0;
@@ -596,7 +604,10 @@ async function generateLLMComment(cfg, contextInfo, recentComments, maxLength) {
   if (!cfg.apiKey) throw new Error('未填写 API Key');
   if (!cfg.model) throw new Error('未填写模型名称');
 
-  const focusHint = LLM_FOCUS_HINTS[Math.floor(Math.random() * LLM_FOCUS_HINTS.length)];
+  const isCourseSuggestion = Boolean(contextInfo && contextInfo.kind === 'course_suggestion');
+  const hintPool = isCourseSuggestion ? LLM_COURSE_SUGGESTION_HINTS : LLM_FOCUS_HINTS;
+  const focusHint = (contextInfo && contextInfo.focusHint)
+    || hintPool[Math.floor(Math.random() * hintPool.length)];
   const targetMax = (maxLength && maxLength > 10) ? Math.min(55, maxLength) : 50;
   const targetMin = Math.min(18, Math.max(8, targetMax - 12));
 
@@ -604,7 +615,7 @@ async function generateLLMComment(cfg, contextInfo, recentComments, maxLength) {
   if (contextInfo && contextInfo.courseName) {
     contextLines.push(`课程名称：${contextInfo.courseName}`);
   }
-  if (contextInfo && contextInfo.teacherName) {
+  if (!isCourseSuggestion && contextInfo && contextInfo.teacherName) {
     contextLines.push(`任课教师：${contextInfo.teacherName}`);
   }
   if (contextInfo && contextInfo.questionPrompt) {
@@ -618,14 +629,24 @@ async function generateLLMComment(cfg, contextInfo, recentComments, maxLength) {
     contextLines.push(`最近已写过的评语（请换一种句式和表达，不要重复）：\n${historyBlock}`);
   }
 
-  const systemPrompt = [
-    '你是一名中山大学学生，正在填写期末课程教学评教的主观评价填空题。',
-    '请生成一条真诚、自然、得体的正向短评：',
-    '1. 像真实学生口吻，简洁具体，避免浮夸套话与明显 AI 腔（不要出现“总之”“值得注意的是”“作为一名学生”等表达）。',
-    '2. 仅基于当前提供的课程/教师/题干信息发挥，绝对不要编造未提及的教材章节、实验器材或具体事件，也不要把历史评语中的其他课程或老师混入本次评价。',
-    '3. 若题干询问“意见或改进建议”，请以肯定现有教学质量为主，温和表达希望继续保持。',
-    '4. 只输出评语纯文本，不要加引号、编号、标题、emoji 或额外说明。',
-  ].join('\n');
+  const systemPrompt = isCourseSuggestion
+    ? [
+        '你是一名中山大学学生，正在填写期末课程教学评教中的“对课程的希望与建议”主观填空题。',
+        '请生成一条特别正面、真诚热情、毫无贬义或挑刺意味的简短寄语：',
+        '1. 充分肯定这门课程的整体设计、学习收获与上课体验，表达非常满意并祝愿课程继续保持高水准、越办越好；聚焦课程本身而非单独评价某一位老师。',
+        '2. 严禁出现任何负面、批评、抱怨或暗指不足的措辞（不要写“不足”“缺点”“偏难”“太快”“略显”“有待改进”“希望补充/改善短板”等含批评意味的表达）。',
+        '3. 像真实学生口吻，自然朴实不浮夸，避免官腔与明显 AI 腔（不要出现“总之”“值得注意的是”“作为一名学生”等表达）。',
+        '4. 仅基于当前提供的课程名称与题干信息发挥，绝对不要编造未提及的教材章节、实验器材或具体事件，也不要把历史评语中的其他课程混入本次回答。',
+        '5. 只输出纯文本正文，不要加引号、编号、标题、emoji 或额外说明。',
+      ].join('\n')
+    : [
+        '你是一名中山大学学生，正在填写期末课程教学评教中针对任课教师的主观评价填空题。',
+        '请生成一条真诚、自然、得体的正向短评：',
+        '1. 像真实学生口吻，简洁具体，避免浮夸套话与明显 AI 腔（不要出现“总之”“值得注意的是”“作为一名学生”等表达）。',
+        '2. 仅基于当前提供的课程/教师/题干信息发挥，绝对不要编造未提及的教材章节、实验器材或具体事件，也不要把历史评语中的其他课程或老师混入本次评价。',
+        '3. 若题干同时询问意见或建议，请以肯定该教师现有教学质量为主，温和表达希望继续保持。',
+        '4. 只输出评语纯文本，不要加引号、编号、标题、emoji 或额外说明。',
+      ].join('\n');
 
   const userPrompt = contextLines.join('\n');
   let headers;
@@ -918,7 +939,7 @@ function extractEvalPageContext(doc) {
         }
       }
       if (!teacherName) {
-        const mTeacher = text.match(/(?:任课教师|教师姓名|授课教师|被评教师|教师)[：:]\s*([^\n\r，,。；;|｜]{1,24})/);
+        const mTeacher = text.match(/(?:任课教师|教师姓名|授课教师|被评教师|教师)[：:]\s*([^\n\r。；;|｜]{1,48})/);
         if (mTeacher && mTeacher[1]) {
           const cleanedTeacher = mTeacher[1]
             .split(/\s+(?:课程名称|课程名|课程代码|学分|院系|开课|职称)/)[0]
@@ -945,45 +966,282 @@ function extractEvalPageContext(doc) {
 }
 
 /**
- * 提取单个主观题 textarea 对应的题干文字
+ * 从单段文字中提取具体教师称呼（过滤“任课老师”“该老师”等泛指词）
  */
-function extractTextareaPrompt(textarea) {
-  const candidates = [];
-  const placeholder = (textarea.getAttribute('placeholder') || '').trim();
-  const ariaLabel = (textarea.getAttribute('aria-label') || '').trim();
+function extractTeacherNameFromText(text) {
+  const s = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!s) return '';
 
-  const container = textarea.closest('.ivu-form-item, tr, li, .question-item, .topic-item');
-  if (container) {
-    const labelEl = container.querySelector('.ivu-form-item-label, label, th, h3, h4, .title, .question-title, p');
-    if (labelEl && !labelEl.contains(textarea)) {
-      const t = (labelEl.textContent || '').replace(/\s+/g, ' ').trim();
-      if (t) candidates.push(t);
+  const genericPrefixRe = /^(?:任课|授课|主讲|指导|实验|代课|被评|该|该位|这位|哪位|各位|每位|所有|其他|本课|本课程|课程|教学|评价|针对|以上|以下|这些|好|优秀|尊敬|感谢|喜欢|欣赏|外籍|男|女|新|老)$/;
+
+  // 模式 1：显式键值标签（如“任课教师：张三”“教师姓名：林教授”）
+  const labeled = s.match(/(?:任课教师|教师姓名|授课教师|被评教师|主讲教师|指导教师|评价教师|教师|老师)[：:]\s*([^\n\r，,。；;|｜(（【\[]+)/);
+  if (labeled && labeled[1]) {
+    const candidate = labeled[1]
+      .split(/\s+(?:课程|职称|学院|院系|评价|意见|建议|分数|得分|总分|工号|教学)/)[0]
+      .trim();
+    if (
+      candidate
+      && candidate.length >= 2
+      && candidate.length <= 16
+      && !/(?:评价|建议|希望|意见|课程|得分|分数|情况|表现|教学|方面)/.test(candidate)
+      && !genericPrefixRe.test(candidate.replace(/(?:老师|教授|副教授|讲师|研究员|助教)$/, ''))
+    ) {
+      return candidate;
     }
   }
 
-  let cur = textarea.parentElement;
-  for (let depth = 0; depth < 3 && cur && candidates.length === 0; depth++) {
-    let prev = cur.previousElementSibling;
-    if (prev && isElementVisible(prev)) {
-      const t = (prev.textContent || '').replace(/\s+/g, ' ').trim();
-      if (t && t.length <= 100) candidates.push(t);
+  // 模式 2：带称谓姓名（如“林教授”“周老师”“陈副教授”）
+  const titled = s.match(/(?:^|[\s:：、，,（(【\[对给向])([\u4e00-\u9fa5]{1,3})(老师|教授|副教授|讲师|研究员|助教)/);
+  if (titled && titled[1] && titled[2]) {
+    const prefix = titled[1].trim();
+    if (prefix && !genericPrefixRe.test(prefix) && !/(?:对|的|和|与|及|或|本|这|那|您|你|我|他|她)/.test(prefix)) {
+      return prefix + titled[2];
     }
-    cur = cur.parentElement;
   }
 
-  if (ariaLabel) candidates.push(ariaLabel);
-  if (placeholder && !/^请输入|^请填写/.test(placeholder)) {
-    candidates.push(placeholder);
-  } else if (placeholder && candidates.length === 0) {
-    candidates.push(placeholder);
-  }
-
-  const best = candidates.find(Boolean) || '';
-  return best.slice(0, 80);
+  return '';
 }
 
 /**
- * 填答主观题（支持预设通用夸奖轮换，以及可选大模型生成独特简短评语）
+ * 拆分多教师字符串（如“林教授、周老师”或“张三, 李四”）
+ */
+function splitTeacherNames(rawTeacherStr) {
+  if (!rawTeacherStr) return [];
+  return String(rawTeacherStr)
+    .split(/[,，、;；/|｜]+/)
+    .map(name => name.trim())
+    .filter(name => name.length >= 2 && name.length <= 18);
+}
+
+/**
+ * 判断元素内部包含多少个可见 textarea（用于界定单个主观题的局部区块，避免跨老师串上下文）
+ */
+function countVisibleTextareas(el) {
+  if (!el) return 0;
+  return Array.from(el.querySelectorAll('textarea')).filter(isElementVisible).length;
+}
+
+/**
+ * 提取单个主观题 textarea 的题干、所属区块标题与局部教师姓名
+ */
+function extractTextareaMeta(textarea, doc) {
+  const promptCandidates = [];
+  const sectionCandidates = [];
+  let localTeacherName = '';
+
+  const placeholder = (textarea.getAttribute('placeholder') || '').trim();
+  const ariaLabel = (textarea.getAttribute('aria-label') || '').trim();
+
+  // 1. 提取直接题干
+  const directContainer = textarea.closest('.ivu-form-item, tr, li, .question-item, .topic-item');
+  if (directContainer) {
+    const labelEl = directContainer.querySelector('.ivu-form-item-label, label, th, h3, h4, .title, .question-title, p');
+    if (labelEl && !labelEl.contains(textarea)) {
+      const t = (labelEl.textContent || '').replace(/\s+/g, ' ').trim();
+      if (t) promptCandidates.push(t);
+    }
+  }
+
+  // 2. 向上查找“仅包含当前这一个可见 textarea”的最大局部区块（避免跨越到其他老师或课程意见区块）
+  let localBlock = textarea;
+  let cur = textarea.parentElement;
+  for (let depth = 0; depth < 7 && cur && cur !== doc.body; depth++) {
+    if (countVisibleTextareas(cur) > 1) {
+      break;
+    }
+    localBlock = cur;
+
+    // 收集该局部区块内的标题元素
+    const headerEls = cur.querySelectorAll('.ivu-card-head, .ivu-collapse-header, legend, caption, h1, h2, h3, h4, h5, .section-title, .teacher-title, .teacher-name, .eval-title, .title');
+    for (const h of headerEls) {
+      if (!isElementVisible(h) || h.contains(textarea)) continue;
+      const t = (h.textContent || '').replace(/\s+/g, ' ').trim();
+      if (t && t.length <= 100 && !sectionCandidates.includes(t)) {
+        sectionCandidates.push(t);
+      }
+    }
+
+    // 表格行场景：每行一位老师时，从同行其他单元格读取教师姓名
+    if (cur.tagName === 'TR') {
+      const tableWrap = cur.closest('.ivu-table') || cur.closest('table');
+      const tds = Array.from(cur.querySelectorAll('td, th')).filter(cell => !cell.contains(textarea));
+      if (tableWrap) {
+        const ths = Array.from(tableWrap.querySelectorAll('th')).filter(isElementVisible).map(th => th.textContent.trim());
+        const teacherColIdx = ths.findIndex(h => h.includes('教师') || h.includes('老师') || h.includes('姓名'));
+        if (teacherColIdx !== -1 && cur.children[teacherColIdx] && !cur.children[teacherColIdx].contains(textarea)) {
+          const cellText = (cur.children[teacherColIdx].textContent || '').replace(/\s+/g, ' ').trim();
+          if (cellText && cellText.length >= 2 && cellText.length <= 16) {
+            localTeacherName = cellText;
+          }
+        }
+      }
+      if (!localTeacherName) {
+        for (const cell of tds) {
+          const t = (cell.textContent || '').replace(/\s+/g, ' ').trim();
+          const parsed = extractTeacherNameFromText(t);
+          if (parsed) {
+            localTeacherName = parsed;
+            break;
+          }
+          if (t && t.length <= 80 && !sectionCandidates.includes(t)) {
+            sectionCandidates.push(t);
+          }
+        }
+      }
+    }
+
+    cur = cur.parentElement;
+  }
+
+  // 3. 在同级前置兄弟节点中回溯（兼容平铺式表单：上方标题/教师信息 + 单选/滑块 + 下方 textarea）
+  let prev = localBlock.previousElementSibling;
+  for (let steps = 0; steps < 8 && prev; steps++) {
+    if (countVisibleTextareas(prev) > 0) {
+      break; // 遇到上一位老师/上一题的 textarea 即停止，防止串信息
+    }
+    if (isElementVisible(prev)) {
+      const t = (prev.textContent || '').replace(/\s+/g, ' ').trim();
+      if (t && t.length <= 100) {
+        if (promptCandidates.length === 0 && steps === 0) {
+          promptCandidates.push(t);
+        }
+        if (!sectionCandidates.includes(t)) {
+          const parsedTeacher = extractTeacherNameFromText(t);
+          const isHeadingLike = /^H[1-6]$/.test(prev.tagName)
+            || /(?:title|head|header|teacher|course|section|label)/i.test(prev.className || '')
+            || Boolean(parsedTeacher)
+            || /(?:课程|教师|老师|希望|建议|意见|评价)/.test(t);
+          if (isHeadingLike) {
+            sectionCandidates.push(t);
+            if (parsedTeacher && !localTeacherName) {
+              localTeacherName = parsedTeacher;
+            }
+          }
+        }
+      }
+    }
+    prev = prev.previousElementSibling;
+  }
+
+  if (ariaLabel) promptCandidates.push(ariaLabel);
+  if (placeholder && !/^请输入|^请填写/.test(placeholder)) {
+    promptCandidates.push(placeholder);
+  } else if (placeholder && promptCandidates.length === 0) {
+    promptCandidates.push(placeholder);
+  }
+
+  const questionPrompt = (promptCandidates.find(Boolean) || '').slice(0, 100);
+  const sectionHeader = sectionCandidates.filter(s => s !== questionPrompt).slice(0, 2).join(' | ').slice(0, 120);
+
+  if (!localTeacherName) {
+    localTeacherName = extractTeacherNameFromText(questionPrompt) || extractTeacherNameFromText(sectionHeader);
+  }
+
+  const maxLength = (typeof textarea.maxLength === 'number' && textarea.maxLength > 0)
+    ? textarea.maxLength
+    : 0;
+
+  return {
+    textarea,
+    questionPrompt,
+    sectionHeader,
+    localTeacherName,
+    maxLength,
+    kind: 'teacher_eval',
+    resolvedTeacherName: '',
+  };
+}
+
+/**
+ * 对页面上所有空白主观题分类：
+ * - 区分“评价老师”（多老师时每个老师独立一项）与“对课程的希望与建议”（每门课至多一项）
+ */
+function classifyTextareas(emptyTextareas, pageContext, doc) {
+  const items = emptyTextareas.map(ta => extractTextareaMeta(ta, doc));
+
+  // 为每个 textarea 计算属于“课程希望与建议”还是“评价老师”的语义分值
+  items.forEach(item => {
+    const prompt = item.questionPrompt || '';
+    const section = item.sectionHeader || '';
+    const combined = `${prompt} ${section}`.trim();
+
+    let courseScore = 0;
+    let teacherScore = 0;
+
+    if (/(?:课程.{0,6}(?:希望|建议|意见|期望|改进|展望)|希望与建议|希望和建议|课程意见|课程建议|课程期望|课程改进)/.test(prompt)) {
+      courseScore += 5;
+    }
+    if (/课程/.test(combined) && /(?:希望|建议|意见|期望|改进|展望)/.test(prompt)) {
+      courseScore += 3;
+    }
+    if (/(?:课程总体|课程整体|课程评价|对课程)/.test(section) && /(?:希望|建议|意见|期望|感想|看法)/.test(prompt)) {
+      courseScore += 3;
+    }
+    if (/(?:希望|建议|意见|期望)/.test(prompt) && !/(?:老师|教师|教授|讲师|授课|教学|讲课)/.test(combined)) {
+      courseScore += 1;
+    }
+
+    if (/(?:评价老师|评价教师|教师评价|对.{0,8}(?:老师|教师)|(?:老师|教师).{0,8}(?:评价|亮点|方面|意见|建议|印象|优点)|任课教师|授课教师|师德)/.test(prompt)) {
+      teacherScore += 5;
+    }
+    if (/(?:老师|教师|教授|副教授|讲师|授课|讲课)/.test(combined) || Boolean(item.localTeacherName)) {
+      teacherScore += 3;
+    }
+
+    item.courseScore = courseScore;
+    item.teacherScore = teacherScore;
+  });
+
+  // 规则约束：每门课至多只有一个“对课程的希望与建议”填空
+  let courseCandidates = items.filter(it => it.courseScore > 0 && it.courseScore > it.teacherScore);
+  if (courseCandidates.length === 0 && items.length >= 2) {
+    const hasExplicitTeacher = items.some(it => it.teacherScore > 0);
+    if (hasExplicitTeacher) {
+      courseCandidates = items.filter(
+        it => it.teacherScore === 0 && /(?:希望|建议|意见|期望|课程)/.test(`${it.questionPrompt} ${it.sectionHeader}`)
+      );
+    }
+  }
+
+  if (courseCandidates.length > 0) {
+    // 选出得分差最高者；若并列，优先取靠后的（通常“对课程的希望与建议”在表单末尾）
+    let bestCourseItem = courseCandidates[0];
+    let bestMargin = bestCourseItem.courseScore - bestCourseItem.teacherScore;
+    for (let i = 1; i < courseCandidates.length; i++) {
+      const candidate = courseCandidates[i];
+      const margin = candidate.courseScore - candidate.teacherScore;
+      if (margin >= bestMargin) {
+        bestCourseItem = candidate;
+        bestMargin = margin;
+      }
+    }
+    bestCourseItem.kind = 'course_suggestion';
+  }
+
+  // 为所有“评价老师”填空解析对应的教师姓名（多老师时严格避免张冠李戴）
+  const teacherItems = items.filter(it => it.kind === 'teacher_eval');
+  const pageTeachers = splitTeacherNames(pageContext && pageContext.teacherName);
+
+  teacherItems.forEach((item, idx) => {
+    if (item.localTeacherName) {
+      item.resolvedTeacherName = item.localTeacherName;
+    } else if (teacherItems.length === 1 && pageTeachers.length === 1) {
+      item.resolvedTeacherName = pageTeachers[0];
+    } else if (teacherItems.length > 1 && pageTeachers.length === teacherItems.length) {
+      item.resolvedTeacherName = pageTeachers[idx];
+    } else {
+      item.resolvedTeacherName = '';
+    }
+  });
+
+  return items;
+}
+
+/**
+ * 填答主观题：
+ * - 评价老师（支持多老师分别生成独立评语）：已配 API Key 用 AI 生成（失败回退预设），未配 Key 用预设好评不重复轮换
+ * - 对课程的希望与建议（每门课至多一项）：已配 API Key 用 AI 生成，未配 Key（或 AI 失败）保持留空
  */
 async function processTextareas() {
   let count = 0;
@@ -1002,46 +1260,97 @@ async function processTextareas() {
   const recentComments = getRecentComments();
   const usedInPage = new Set();
 
-  for (let i = 0; i < emptyTextareas.length; i++) {
+  const items = classifyTextareas(emptyTextareas, pageContext, doc);
+  const teacherTotal = items.filter(it => it.kind === 'teacher_eval').length;
+  let teacherDone = 0;
+
+  // 为同一页的多位老师打乱侧重角度，避免相邻老师评语雷同
+  const shuffledFocusHints = LLM_FOCUS_HINTS.slice();
+  for (let i = shuffledFocusHints.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const tmp = shuffledFocusHints[i];
+    shuffledFocusHints[i] = shuffledFocusHints[j];
+    shuffledFocusHints[j] = tmp;
+  }
+
+  for (let i = 0; i < items.length; i++) {
     if (getShareData(STATE_KEY) !== 'running') {
       break;
     }
 
-    const textarea = emptyTextareas[i];
-    const maxLength = (typeof textarea.maxLength === 'number' && textarea.maxLength > 0)
-      ? textarea.maxLength
-      : 0;
-    const questionPrompt = extractTextareaPrompt(textarea);
+    const item = items[i];
+
+    // 1. 对课程的希望与建议（未配置 API Key 时留空）
+    if (item.kind === 'course_suggestion') {
+      if (!aiEnabled) {
+        console.log('[AutoEval] 未配置 API Key，已留空“对课程的希望与建议”填空:', item.questionPrompt || '(课程建议)');
+        continue;
+      }
+
+      setStatusDetail('AI 生成课程希望与建议...');
+      keepAlive();
+      try {
+        const suggestionText = await generateLLMComment(
+          cfg,
+          {
+            kind: 'course_suggestion',
+            courseName: pageContext.courseName,
+            questionPrompt: item.questionPrompt,
+          },
+          recentComments,
+          item.maxLength
+        );
+        console.log('[AutoEval] AI 生成课程建议成功:', suggestionText);
+        setNativeTextareaValue(item.textarea, suggestionText);
+        usedInPage.add(suggestionText);
+        recentComments.push(suggestionText);
+        recordRecentComment(suggestionText);
+        setStatusDetail('AI 课程建议已填入');
+        count++;
+      } catch (e) {
+        console.warn('[AutoEval] AI 课程建议生成失败，该选填项保持留空:', e);
+        setStatusDetail('AI 课程建议异常，已留空');
+      }
+      keepAlive();
+      continue;
+    }
+
+    // 2. 评价老师（支持多老师分别生成）
+    teacherDone++;
+    const focusHint = shuffledFocusHints[(teacherDone - 1) % shuffledFocusHints.length];
+    const teacherTag = item.resolvedTeacherName ? ` · ${item.resolvedTeacherName}` : '';
 
     let commentText = '';
     if (aiEnabled) {
-      setStatusDetail(`AI 生成评语中 (${i + 1}/${emptyTextareas.length})...`);
+      setStatusDetail(`AI 生成教师评语 (${teacherDone}/${teacherTotal})${teacherTag}...`);
       keepAlive();
       try {
         commentText = await generateLLMComment(
           cfg,
           {
+            kind: 'teacher_eval',
             courseName: pageContext.courseName,
-            teacherName: pageContext.teacherName,
-            questionPrompt: questionPrompt,
+            teacherName: item.resolvedTeacherName,
+            questionPrompt: item.questionPrompt,
+            focusHint: focusHint,
           },
           recentComments,
-          maxLength
+          item.maxLength
         );
-        console.log('[AutoEval] AI 生成评语成功:', commentText);
-        setStatusDetail('AI 评语已填入');
+        console.log(`[AutoEval] AI 生成教师评语成功${teacherTag}:`, commentText);
+        setStatusDetail(`AI 教师评语已填入 (${teacherDone}/${teacherTotal})`);
       } catch (e) {
-        console.warn('[AutoEval] AI 评语生成失败，已自动回退至预设评语:', e);
-        commentText = pickNextPresetPraise(cfg.presets, usedInPage, maxLength);
+        console.warn(`[AutoEval] AI 教师评语生成失败${teacherTag}，已自动回退至预设评语:`, e);
+        commentText = pickNextPresetPraise(cfg.presets, usedInPage, item.maxLength);
         setStatusDetail('AI 请求异常，已用预设兜底');
       }
       keepAlive();
     } else {
-      commentText = pickNextPresetPraise(cfg.presets, usedInPage, maxLength);
-      setStatusDetail('已填入预设评语');
+      commentText = pickNextPresetPraise(cfg.presets, usedInPage, item.maxLength);
+      setStatusDetail(`已填入预设教师评语 (${teacherDone}/${teacherTotal})`);
     }
 
-    setNativeTextareaValue(textarea, commentText);
+    setNativeTextareaValue(item.textarea, commentText);
     usedInPage.add(commentText);
     recentComments.push(commentText);
     recordRecentComment(commentText);
@@ -1627,8 +1936,8 @@ function createFloatingPanel() {
               resize: vertical;
               font-family: inherit;
             "></textarea>
-            <div style="font-size: 11px; color: #6b7280; margin-top: 3px;">
-              未填 Key 或 AI 接口异常时，自动从预设中随机不重复轮换。
+            <div style="font-size: 11px; color: #6b7280; margin-top: 3px; line-height: 1.45;">
+              未填 Key 时：评价老师轮换预设（多老师分别填入），“对课程的希望与建议”留空；启用 AI 时一并生成课程建议。
             </div>
           </div>
 
