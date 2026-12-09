@@ -3,7 +3,7 @@
 // @name:en            SYSU Auto Evaluation
 // @name:zh            中大自动评教
 // @namespace          https://github.com/luozhj53/sysu-auto-evaluation
-// @version            1.2.0
+// @version            1.2.2
 // @description        中山大学评教系统学生自动评教脚本（支持预设好评轮换与可选大模型生成独特简短评语）
 // @description:en     Automatic Script for Student Evaluation from Academic Affairs System of Sun Yat-sen University (Supports preset praise rotation and optional LLM comment generation)
 // @description:zh     中山大学评教系统学生自动评教脚本（支持预设好评轮换与可选大模型生成独特简短评语）
@@ -44,6 +44,7 @@ const LAST_ACTION_TIME_KEY = 'auto_eval_last_action_time';
 const STATUS_DETAIL_KEY = 'auto_eval_status_detail';
 const COMMENT_CONFIG_KEY = 'auto_eval_comment_config';
 const RECENT_COMMENTS_KEY = 'auto_eval_recent_comments';
+const RECENT_TEACHERS_KEY = 'auto_eval_recent_teachers';
 const PRESET_BAG_KEY = 'auto_eval_preset_bag';
 const CURRENT_COURSE_KEY = 'auto_eval_current_course';
 
@@ -129,12 +130,41 @@ const LLM_PROVIDERS = {
   },
 };
 
+const THINKING_LEVELS = {
+  off: {
+    label: '关闭思考 · 极速省流',
+    shortLabel: '极速',
+    timeoutMs: 20000,
+    maxTokens: 1024,
+  },
+  low: {
+    label: '低思考 · 均衡推荐（低幻觉）',
+    shortLabel: '低思考',
+    timeoutMs: 25000,
+    maxTokens: 1024,
+  },
+  medium: {
+    label: '中思考 · 更低幻觉（稳妥）',
+    shortLabel: '中思考',
+    timeoutMs: 35000,
+    maxTokens: 2048,
+  },
+  high: {
+    label: '高思考 · 严谨（最低幻觉，较慢）',
+    shortLabel: '高思考',
+    timeoutMs: 50000,
+    maxTokens: 4096,
+  },
+};
+
 const DEFAULT_COMMENT_CONFIG = {
   useAI: false,
+  usePresets: false,
   provider: 'deepseek',
   apiKey: '',
   baseUrl: LLM_PROVIDERS.deepseek.baseUrl,
   model: LLM_PROVIDERS.deepseek.model,
+  thinkingLevel: 'off',
   presets: DEFAULT_PRESET_PRAISES.slice(),
 };
 
@@ -256,9 +286,11 @@ function getCommentConfig() {
     merged.provider = 'custom';
   }
   merged.useAI = Boolean(merged.useAI);
+  merged.usePresets = Boolean(merged.usePresets);
   merged.apiKey = typeof merged.apiKey === 'string' ? merged.apiKey.trim() : '';
   merged.baseUrl = typeof merged.baseUrl === 'string' ? merged.baseUrl.trim() : '';
   merged.model = typeof merged.model === 'string' ? merged.model.trim() : '';
+  merged.thinkingLevel = THINKING_LEVELS[merged.thinkingLevel] ? merged.thinkingLevel : DEFAULT_COMMENT_CONFIG.thinkingLevel;
   if (!Array.isArray(merged.presets) || merged.presets.length === 0) {
     merged.presets = DEFAULT_PRESET_PRAISES.slice();
   } else {
@@ -393,69 +425,107 @@ function isOpenAIReasoningModel(modelName) {
 }
 
 /**
- * 按模型与服务商应用适合短评任务的低延迟/关闭思考参数（严格遵循各家官方接口规范）
+ * 规范化用户选择的思考强度档位（off / low / medium / high）
+ */
+function resolveThinkingLevel(cfg) {
+  const raw = cfg && cfg.thinkingLevel;
+  return THINKING_LEVELS[raw] ? raw : DEFAULT_COMMENT_CONFIG.thinkingLevel;
+}
+
+/**
+ * 按用户所选思考强度与服务商官方规范映射请求参数，兼顾低幻觉与零 400 报错
  */
 function applyOptimalThinkingParams(body, cfg) {
   const model = String((cfg && cfg.model) || '').trim();
   const provider = (cfg && cfg.provider) || '';
   const baseUrl = String((cfg && cfg.baseUrl) || '').trim();
+  const level = resolveThinkingLevel(cfg);
+  const levelMeta = THINKING_LEVELS[level];
 
   if (isOpenAIReasoningModel(model)) {
     // OpenAI GPT-6 / GPT-5 / o 系列：须用 max_completion_tokens 且省略 temperature
-    body.max_completion_tokens = 1024;
-    if (/gpt-6-luna/i.test(model)) {
-      body.reasoning_effort = 'none';
+    body.max_completion_tokens = levelMeta.maxTokens;
+    if (level === 'off') {
+      body.reasoning_effort = /gpt-6-luna/i.test(model) ? 'none' : 'low';
     } else {
-      body.reasoning_effort = 'low';
+      body.reasoning_effort = level; // low / medium / high
     }
     return;
   }
 
-  // DeepSeek 官方接口：deepseek-flash / deepseek-v4-pro 默认开启思考，短评关闭思考更快更省
+  // DeepSeek 官方接口：deepseek-flash / deepseek-v4-pro 支持 disabled 或 enabled + reasoning_effort (low / high)
   if ((provider === 'deepseek' || /api\.deepseek\.com/i.test(baseUrl)) && /^deepseek-(?:flash|v4)/i.test(model)) {
-    body.thinking = { type: 'disabled' };
-    body.max_tokens = 256;
+    if (level === 'off') {
+      body.thinking = { type: 'disabled' };
+      body.max_tokens = 256;
+    } else {
+      body.thinking = { type: 'enabled' };
+      if (level === 'low') {
+        body.reasoning_effort = 'low';
+      } else if (level === 'high') {
+        body.reasoning_effort = 'high';
+      }
+      // medium 沿用官方启用思考时的默认平衡强度
+      body.max_tokens = levelMeta.maxTokens;
+    }
     return;
   }
 
-  // Google Gemini 4：最低支持 low（不支持 none/minimal）
+  // Google Gemini 4：最低支持 low（不支持 none/minimal），支持 low / medium / high
   if ((provider === 'gemini' || /generativelanguage\.googleapis\.com/i.test(baseUrl)) && /gemini-4/i.test(model)) {
-    body.reasoning_effort = 'low';
-    body.max_tokens = 1024;
+    body.reasoning_effort = level === 'off' ? 'low' : level;
+    body.max_tokens = levelMeta.maxTokens;
     return;
   }
 
-  // 小米 MiMo V2.6：默认开启深度思考，短评关闭思考更快更省
+  // 小米 MiMo V2.6：支持 thinking.type = disabled / enabled
   if ((provider === 'xiaomimimo' || /xiaomimimo\.com/i.test(baseUrl)) && /mimo-v2\.6/i.test(model)) {
-    body.thinking = { type: 'disabled' };
-    body.max_tokens = 256;
+    if (level === 'off') {
+      body.thinking = { type: 'disabled' };
+      body.max_tokens = 256;
+    } else {
+      body.thinking = { type: 'enabled' };
+      body.max_tokens = levelMeta.maxTokens;
+    }
     return;
   }
 
-  // 阿里云百炼 Qwen 3/4 混合思考模型：通过 enable_thinking: false 关闭思考
+  // 阿里云百炼 Qwen 3/4 混合思考模型：支持 enable_thinking + thinking_budget
   if ((provider === 'qwen' || /dashscope/i.test(baseUrl)) && /^qwen(?:3|4)/i.test(model)) {
-    body.enable_thinking = false;
-    body.max_tokens = 256;
+    if (level === 'off') {
+      body.enable_thinking = false;
+      body.max_tokens = 256;
+    } else {
+      body.enable_thinking = true;
+      body.thinking_budget = level === 'low' ? 512 : (level === 'medium' ? 1536 : 3072);
+      body.max_tokens = levelMeta.maxTokens;
+    }
     return;
   }
 
-  // 智谱 GLM-5.3 系列强制思考（传 disabled 会报 1210），需设为 low 档降低耗时与消耗
+  // 智谱 GLM-5.3 系列强制思考（传 disabled 会报 1210），支持 reasoning_effort = low / high / max
   if ((provider === 'zhipu' || /bigmodel\.cn/i.test(baseUrl)) && /^glm-5\.3/i.test(model)) {
     body.thinking = { type: 'enabled' };
-    body.reasoning_effort = 'low';
-    body.max_tokens = 1024;
+    body.reasoning_effort = (level === 'off' || level === 'low') ? 'low' : (level === 'medium' ? 'high' : 'max');
+    body.max_tokens = levelMeta.maxTokens;
     return;
   }
 
-  // 硅基流动 DeepSeek-V4 / Qwen3：通过 enable_thinking: false 关闭思考
+  // 硅基流动 DeepSeek-V4 / Qwen3：支持 enable_thinking + thinking_budget
   if ((provider === 'siliconflow' || /siliconflow\.cn/i.test(baseUrl)) && /DeepSeek-V4|Qwen3/i.test(model)) {
-    body.enable_thinking = false;
-    body.max_tokens = 256;
+    if (level === 'off') {
+      body.enable_thinking = false;
+      body.max_tokens = 256;
+    } else {
+      body.enable_thinking = true;
+      body.thinking_budget = level === 'low' ? 512 : (level === 'medium' ? 1536 : 3072);
+      body.max_tokens = levelMeta.maxTokens;
+    }
     return;
   }
 
-  // 其他服务商 / 自定义中转：保持最通用的标准参数，并预留充足输出预算避免思考耗尽
-  body.max_tokens = 1024;
+  // 其他服务商 / 自定义中转：保持最通用的标准参数，按档位预留充足输出预算避免思考耗尽
+  body.max_tokens = levelMeta.maxTokens;
 }
 /**
  * 从 OpenAI 或 Anthropic 响应体中提取纯文本回复
@@ -578,7 +648,7 @@ function cleanLLMComment(rawText, maxLength) {
 }
 
 /**
- * 记录并获取最近使用过的评语（帮助大模型避免重复句式）
+ * 记录并获取最近使用过的评语（帮助大模型避免重复句式，并脱敏教师姓氏防止串名）
  */
 function getRecentComments() {
   const list = getShareJSON(RECENT_COMMENTS_KEY, []);
@@ -590,6 +660,136 @@ function recordRecentComment(comment) {
   const list = getRecentComments();
   list.push(comment);
   setShareJSON(RECENT_COMMENTS_KEY, list.slice(-6));
+}
+
+function getSeenTeachers() {
+  const list = getShareJSON(RECENT_TEACHERS_KEY, []);
+  return Array.isArray(list) ? list.filter(Boolean).slice(-12) : [];
+}
+
+function recordSeenTeacherName(name) {
+  const clean = String(name || '').trim();
+  if (!clean) return;
+  const list = getSeenTeachers();
+  if (!list.includes(clean)) {
+    list.push(clean);
+    setShareJSON(RECENT_TEACHERS_KEY, list.slice(-12));
+  }
+}
+
+function clearCurrentCourseInfo() {
+  setShareData(CURRENT_COURSE_KEY, '');
+}
+
+function clearRunCaches() {
+  clearCurrentCourseInfo();
+  setShareJSON(RECENT_COMMENTS_KEY, []);
+  setShareJSON(RECENT_TEACHERS_KEY, []);
+}
+
+const COMPOUND_SURNAMES_RE = /^(欧阳|司马|上官|诸葛|东方|皇甫|尉迟|公孙|慕容|长孙|宇文|司徒|司空|令狐|轩辕|夏侯|端木|南宫|太史|申屠|闻人|澹台|公冶|宗政|濮阳|淳于|单于|仲孙|公羊|万俟|赫连|鲜于|闾丘|百里|呼延|西门|东郭|南门|羊舌|微生|梁丘|左丘|东门|第五)$/;
+// 常见单字中文姓氏表（剔除极易作介词/动词直接接在“老师”前的字如“和/向/从/连/爱”等，避免误伤正常语句）
+const COMMON_SINGLE_SURNAMES = new Set('赵钱孙李周吴郑王冯陈褚卫蒋沈韩杨朱秦尤许何吕施张孔曹严华金魏陶姜戚谢邹喻柏水窦章云苏潘葛奚范彭郎鲁韦昌马苗凤花方俞任袁柳酆鲍史唐费廉岑薛雷贺倪汤滕殷罗毕郝邬安常乐于时傅皮卞齐康伍余元卜顾孟平黄穆萧尹姚邵湛汪祁毛禹狄米贝明臧计伏成戴谈宋茅庞熊纪舒屈项祝董梁杜阮蓝闵席季麻强贾路娄危江童颜郭梅盛林刁钟徐邱骆高夏蔡田樊胡凌霍虞万支柯昝管卢莫经房裘缪干解应宗丁宣贲邓郁单杭洪包诸左石崔吉钮龚程嵇邢滑裴陆荣翁荀羊惠甄曲家封芮羿储靳汲邴糜松井段富巫乌焦巴弓牧隗山谷车侯宓蓬全郗班仰秋仲伊宫宁仇栾暴甘钭厉戎祖武符刘景詹束龙叶幸司韶郜黎蓟薄印宿白怀蒲邰鄂索咸籍赖卓蔺屠蒙池乔阴胥能苍双闻党翟谭贡劳逄姬申扶堵冉宰郦雍璩桑桂濮牛寿通边扈燕冀郏浦尚农温别庄晏柴瞿阎充慕茹习宦艾鱼容古易慎戈廖庾终暨居衡步都耿满弘匡国文寇广禄阙东欧殳沃利蔚越夔隆师巩厍聂晁勾敖融冷辛阚那简饶空曾毋沙乜鞠须丰巢关蒯相查后荆红游竺权逯盖益桓'.split(''));
+const TEACHER_TITLES_RE = /(?:副教授|研究员|老师|教授|讲师|助教|博士|先生|女士)$/;
+
+function isLikelyChineseSurname(prefix) {
+  if (!prefix) return false;
+  if (prefix.length === 1) return COMMON_SINGLE_SURNAMES.has(prefix);
+  if (prefix.length === 2) return COMPOUND_SURNAMES_RE.test(prefix);
+  return false;
+}
+
+function parseTeacherIdentity(teacherName) {
+  const raw = String(teacherName || '').replace(/\s+/g, '').trim();
+  if (!raw) return null;
+  const core = raw.replace(TEACHER_TITLES_RE, '');
+  if (!core) return null;
+  const compoundPrefix = core.slice(0, 2);
+  const surname = COMPOUND_SURNAMES_RE.test(compoundPrefix) ? compoundPrefix : core.slice(0, 1);
+  return {
+    raw,
+    core,
+    surname,
+    address: surname + '老师',
+  };
+}
+
+function escapeRegExp(str) {
+  return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * 在将历史评语送入大模型提示词前，脱敏所有教师姓氏/姓名，避免模型受上一位老师影响串名
+ */
+function anonymizeTeacherNamesForHistory(comment, seenTeachers) {
+  let text = String(comment || '');
+  if (!text) return '';
+
+  const teachers = Array.isArray(seenTeachers) ? seenTeachers : getSeenTeachers();
+  teachers.forEach(t => {
+    const info = parseTeacherIdentity(t);
+    if (!info) return;
+    if (info.core.length >= 2) {
+      text = text.replace(new RegExp(escapeRegExp(info.core) + '(?:副教授|研究员|老师|教授|讲师|助教)?', 'g'), '老师');
+    }
+    if (info.surname) {
+      text = text.replace(new RegExp(escapeRegExp(info.surname) + '(?:副教授|研究员|老师|教授|讲师|助教)', 'g'), '老师');
+    }
+  });
+
+  // 兜底脱敏句首或常见引导词后的“单姓/复姓+称谓”
+  text = text.replace(
+    /(^|[，,。；;！!？?\s、对向给]|感谢|谢谢|喜欢|欣赏|点赞|夸夸|推荐)([\u4e00-\u9fa5]{1,2})(副教授|研究员|老师|教授|讲师|助教)/g,
+    (match, lead, prefix) => {
+      if (!isLikelyChineseSurname(prefix)) return match;
+      return lead + '老师';
+    }
+  );
+  return text;
+}
+
+/**
+ * 强校验大模型生成的教师评语，彻底杜绝出现上一位老师的姓氏或错误姓名
+ */
+function enforceTeacherNameConsistency(comment, currentTeacherName, seenTeachers) {
+  let text = String(comment || '');
+  if (!text) return '';
+
+  const currentInfo = parseTeacherIdentity(currentTeacherName);
+  const replacementAddress = currentInfo ? currentInfo.address : '老师';
+  const teachers = Array.isArray(seenTeachers) ? seenTeachers : getSeenTeachers();
+
+  // 1. 精确拦截并替换所有曾出现过、且不属于当前教师的旧老师姓名/姓氏
+  teachers.forEach(t => {
+    const prevInfo = parseTeacherIdentity(t);
+    if (!prevInfo) return;
+    if (currentInfo && (prevInfo.core === currentInfo.core || prevInfo.surname === currentInfo.surname)) {
+      return;
+    }
+    if (prevInfo.core.length >= 2) {
+      text = text.replace(new RegExp(escapeRegExp(prevInfo.core) + '(?:副教授|研究员|老师|教授|讲师|助教)?', 'g'), replacementAddress);
+    }
+    if (prevInfo.surname) {
+      text = text.replace(new RegExp(escapeRegExp(prevInfo.surname) + '(?:副教授|研究员|老师|教授|讲师|助教)', 'g'), replacementAddress);
+    }
+  });
+
+  // 2. 拦截句首/引导词后不匹配的编造姓氏（仅匹配真实中文姓氏，避免误伤“本学期老师”“课后老师”等表达）
+  text = text.replace(
+    /(^|[，,。；;！!？?\s、对向给]|感谢|谢谢|喜欢|欣赏|点赞|夸夸|推荐)([\u4e00-\u9fa5]{1,2})(副教授|研究员|老师|教授|讲师|助教)/g,
+    (match, lead, prefix, title) => {
+      if (!isLikelyChineseSurname(prefix)) return match;
+      if (currentInfo) {
+        if (prefix === currentInfo.surname || prefix === currentInfo.core) {
+          return match;
+        }
+        return lead + currentInfo.surname + title;
+      }
+      return lead + '老师';
+    }
+  );
+
+  return text;
 }
 
 /**
@@ -624,10 +824,21 @@ async function generateLLMComment(cfg, contextInfo, recentComments, maxLength) {
   contextLines.push(`本次侧重角度：${focusHint}`);
   contextLines.push(`字数要求：${targetMin}～${targetMax}字`);
 
+  const seenTeachers = getSeenTeachers();
   if (Array.isArray(recentComments) && recentComments.length > 0) {
-    const historyBlock = recentComments.slice(-4).map((c, idx) => `${idx + 1}. ${c}`).join('\n');
-    contextLines.push(`最近已写过的评语（请换一种句式和表达，不要重复）：\n${historyBlock}`);
+    const historyBlock = recentComments
+      .slice(-4)
+      .map((c, idx) => `${idx + 1}. ${anonymizeTeacherNamesForHistory(c, seenTeachers)}`)
+      .join('\n');
+    contextLines.push(`最近已写过的评语句式参考（已脱敏，请换一种表达不要重复）：\n${historyBlock}`);
   }
+
+  const currentTeacherInfo = !isCourseSuggestion && contextInfo && contextInfo.teacherName
+    ? parseTeacherIdentity(contextInfo.teacherName)
+    : null;
+  const teacherNamingRule = currentTeacherInfo
+    ? `2. 本次仅评价“${contextInfo.teacherName}”，如需称呼只能称呼“${currentTeacherInfo.address}”或“${contextInfo.teacherName}”或“老师”，严禁出现任何其他姓氏；绝对不要编造未提及的教材章节、实验器材或具体事件。`
+    : '2. 当前未提供具体教师姓名，请统一使用“老师”称呼，严禁猜测、编造或沿用任何具体姓氏（如张老师、李老师、廖老师等）；绝对不要编造未提及的教材章节、实验器材或具体事件。';
 
   const systemPrompt = isCourseSuggestion
     ? [
@@ -643,12 +854,15 @@ async function generateLLMComment(cfg, contextInfo, recentComments, maxLength) {
         '你是一名中山大学学生，正在填写期末课程教学评教中针对任课教师的主观评价填空题。',
         '请生成一条真诚、自然、得体的正向短评：',
         '1. 像真实学生口吻，简洁具体，避免浮夸套话与明显 AI 腔（不要出现“总之”“值得注意的是”“作为一名学生”等表达）。',
-        '2. 仅基于当前提供的课程/教师/题干信息发挥，绝对不要编造未提及的教材章节、实验器材或具体事件，也不要把历史评语中的其他课程或老师混入本次评价。',
+        teacherNamingRule,
         '3. 若题干同时询问意见或建议，请以肯定该教师现有教学质量为主，温和表达希望继续保持。',
         '4. 只输出评语纯文本，不要加引号、编号、标题、emoji 或额外说明。',
       ].join('\n');
 
   const userPrompt = contextLines.join('\n');
+  const thinkingLevel = resolveThinkingLevel(cfg);
+  const thinkingMeta = THINKING_LEVELS[thinkingLevel];
+  const requestTimeout = Math.max(CONFIG.llmTimeout, thinkingMeta.timeoutMs);
   let headers;
   let body;
 
@@ -660,15 +874,15 @@ async function generateLLMComment(cfg, contextInfo, recentComments, maxLength) {
     };
     body = {
       model: cfg.model,
-      max_tokens: 1024,
+      max_tokens: thinkingMeta.maxTokens,
       system: systemPrompt,
       messages: [
         { role: 'user', content: userPrompt },
       ],
     };
-    // Claude 5 系列开启自适应思考，短评任务指定 low 档以降低延迟与开销
+    // Claude 5 系列开启自适应思考，按用户选择的思考强度映射 effort (low / medium / high)
     if (/^claude-(?:fable|opus|sonnet|haiku)-5/i.test(cfg.model)) {
-      body.output_config = { effort: 'low' };
+      body.output_config = { effort: thinkingLevel === 'off' ? 'low' : thinkingLevel };
     }
   } else {
     headers = {
@@ -684,7 +898,7 @@ async function generateLLMComment(cfg, contextInfo, recentComments, maxLength) {
     applyOptimalThinkingParams(body, cfg);
   }
 
-  // 请求期间定时续命，防止旗舰思考模型响应偏慢时触发 30 秒超时保护
+  // 请求期间定时续命，防止高思考档位响应偏慢时触发 30 秒超时保护
   const heartbeat = setInterval(() => {
     if (getShareData(STATE_KEY) === 'running') {
       keepAlive();
@@ -693,13 +907,19 @@ async function generateLLMComment(cfg, contextInfo, recentComments, maxLength) {
 
   let res;
   try {
-    res = await requestJsonPost(endpoint, headers, body, CONFIG.llmTimeout);
+    res = await requestJsonPost(endpoint, headers, body, requestTimeout);
   } finally {
     clearInterval(heartbeat);
   }
 
   const rawContent = extractLLMResponseText(res.data, apiFormat);
-  const cleaned = cleanLLMComment(rawContent, maxLength);
+  let cleaned = cleanLLMComment(rawContent, maxLength);
+  if (!isCourseSuggestion) {
+    cleaned = fitTextToMaxLength(
+      enforceTeacherNameConsistency(cleaned, contextInfo && contextInfo.teacherName, seenTeachers),
+      maxLength
+    );
+  }
   if (!cleaned || cleaned.length < 6) {
     throw new Error('模型返回内容为空或过短');
   }
@@ -707,10 +927,38 @@ async function generateLLMComment(cfg, contextInfo, recentComments, maxLength) {
 }
 
 /**
- * 判断元素在页面中是否可见（忽略被 v-show/display:none 隐藏的 Vue 缓存组件）
+ * 判断元素在页面中是否真正可见（严格过滤 v-show/display:none、visibility:hidden、opacity:0 以及 iView 未激活缓存标签页）
  */
 function isElementVisible(el) {
-  if (!el) return false;
+  if (!el || el.isConnected === false) return false;
+  const win = getPageWindow();
+  try {
+    const style = win.getComputedStyle ? win.getComputedStyle(el) : null;
+    if (style) {
+      if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') {
+        return false;
+      }
+      if (parseFloat(style.opacity) === 0) {
+        return false;
+      }
+    }
+    const tabPane = el.closest ? el.closest('.ivu-tabs-tabpane') : null;
+    if (tabPane && win.getComputedStyle) {
+      const paneStyle = win.getComputedStyle(tabPane);
+      if (paneStyle.display === 'none' || paneStyle.visibility === 'hidden' || parseFloat(paneStyle.opacity) === 0) {
+        return false;
+      }
+    }
+    if (typeof el.getBoundingClientRect === 'function') {
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) {
+        return false;
+      }
+      return true;
+    }
+  } catch (e) {
+    // 兜底回退原有检测
+  }
   return el.offsetWidth > 0 || el.offsetHeight > 0 || el.offsetParent !== null;
 }
 
@@ -884,21 +1132,45 @@ function setNativeTextareaValue(element, value) {
 }
 
 /**
- * 从二级列表行记录当前待评教课程与教师信息，供答题页 AI 生成贴合评语
+ * 从二级列表行记录当前待评教课程与教师信息，供答题页兜底参考（先清空旧缓存，兼容 iView 固定列）
  */
 function saveCurrentCourseInfoFromRow(row, doc) {
+  // 每次点击新课程前必须立即清空旧缓存，防止解析失败时残留上一位老师
+  clearCurrentCourseInfo();
   if (!row) return;
   try {
     const tableWrap = row.closest('.ivu-table') || row.closest('table') || doc;
-    const ths = Array.from(tableWrap.querySelectorAll('th')).filter(isElementVisible);
-    const headers = ths.map(th => th.textContent.trim());
-    const tds = Array.from(row.querySelectorAll('td'));
+
+    // 兼容 iView 固定列：若“去评价”按钮位于 fixed-right 浮层，则按行索引定位主表格对应行
+    let dataRow = row;
+    if (row.closest('.ivu-table-fixed, .ivu-table-fixed-right') && tableWrap) {
+      const rowIdx = row.parentElement ? Array.from(row.parentElement.children).indexOf(row) : -1;
+      const bodyRows = tableWrap.querySelectorAll('.ivu-table-body tbody tr');
+      if (rowIdx >= 0 && bodyRows[rowIdx]) {
+        dataRow = bodyRows[rowIdx];
+      }
+    }
+
+    // 仅从主表头取列头，避免固定列重复 th 造成列下标错位
+    let headerEls = [];
+    if (tableWrap && tableWrap.querySelector('.ivu-table-header')) {
+      headerEls = Array.from(tableWrap.querySelectorAll('.ivu-table-header thead tr:last-child th'));
+    } else {
+      const nearestTable = dataRow.closest('table') || tableWrap;
+      headerEls = Array.from(nearestTable.querySelectorAll('thead tr:last-child th'));
+      if (headerEls.length === 0) {
+        headerEls = Array.from(nearestTable.querySelectorAll('th')).filter(isElementVisible);
+      }
+    }
+
+    const headers = headerEls.map(th => th.textContent.trim());
+    const tds = Array.from(dataRow.querySelectorAll('td'));
 
     const courseIdx = headers.findIndex(h => h.includes('课程名称') || (h.includes('课程') && !h.includes('代码') && !h.includes('性质')));
-    const teacherIdx = headers.findIndex(h => h.includes('教师姓名') || h.includes('任课教师') || h.includes('教师'));
+    const teacherIdx = headers.findIndex(h => h.includes('教师姓名') || h.includes('任课教师') || h.includes('被评教师') || h.includes('授课教师') || h.includes('教师'));
 
-    const courseName = (courseIdx !== -1 && tds[courseIdx]) ? tds[courseIdx].textContent.trim() : '';
-    const teacherName = (teacherIdx !== -1 && tds[teacherIdx]) ? tds[teacherIdx].textContent.trim() : '';
+    const courseName = (courseIdx !== -1 && tds[courseIdx]) ? tds[courseIdx].textContent.replace(/\s+/g, ' ').trim() : '';
+    const teacherName = (teacherIdx !== -1 && tds[teacherIdx]) ? tds[teacherIdx].textContent.replace(/\s+/g, ' ').trim() : '';
 
     if (courseName || teacherName) {
       setShareJSON(CURRENT_COURSE_KEY, {
@@ -913,14 +1185,38 @@ function saveCurrentCourseInfoFromRow(row, doc) {
 }
 
 /**
- * 从答题页 DOM 与缓存中提取课程名称和教师姓名
+ * 辅助：从邻接键值节点（如 <td>任课教师</td><td>吴某某</td> 或 label + content）中提取对应值
+ */
+function extractAdjacentFieldValue(rootEl, keyRegex) {
+  if (!rootEl) return '';
+  const els = rootEl.querySelectorAll('th, td, label, span, div, p, dt');
+  for (const el of els) {
+    if (!isElementVisible(el)) continue;
+    if (el.children.length > 2) continue;
+    const labelText = (el.textContent || '').replace(/\s+/g, ' ').trim();
+    if (!labelText || labelText.length > 16 || !keyRegex.test(labelText)) continue;
+
+    const next = el.nextElementSibling;
+    if (next && isElementVisible(next) && !next.querySelector('textarea, input, .ivu-radio-group, .ivu-slider')) {
+      const val = (next.textContent || '').replace(/\s+/g, ' ').trim();
+      if (val && val.length >= 2 && val.length <= 48 && !keyRegex.test(val)) {
+        return val;
+      }
+    }
+  }
+  return '';
+}
+
+/**
+ * 从答题页实时可见 DOM 提取课程名称与教师姓名（优先实时 DOM，严格校验缓存防止跨课串名）
  */
 function extractEvalPageContext(doc) {
   let courseName = '';
   let teacherName = '';
+  let teacherFromDom = false;
 
   try {
-    const candidates = doc.querySelectorAll('h1, h2, h3, h4, .ivu-card-head, .ivu-form-item, p, span, td, li, div');
+    const candidates = doc.querySelectorAll('h1, h2, h3, h4, .ivu-card-head, .ivu-form-item, p, span, td, th, li, div');
     for (const el of candidates) {
       if (!isElementVisible(el)) continue;
       if (el.children.length > 4) continue;
@@ -931,7 +1227,7 @@ function extractEvalPageContext(doc) {
         const mCourse = text.match(/(?:课程名称|课程名|评价课程|课程)[：:]\s*([^\n\r，,。；;|｜]{1,40})/);
         if (mCourse && mCourse[1]) {
           const cleanedCourse = mCourse[1]
-            .split(/\s+(?:任课教师|教师姓名|授课教师|被评教师|教师|课程代码|学分|院系|开课)/)[0]
+            .split(/\s+(?:任课教师|教师姓名|授课教师|被评教师|评价对象|被评人|教师|课程代码|学分|院系|开课)/)[0]
             .trim();
           if (cleanedCourse && !/^(代码|性质|类别|类型)$/.test(cleanedCourse)) {
             courseName = cleanedCourse;
@@ -939,30 +1235,69 @@ function extractEvalPageContext(doc) {
         }
       }
       if (!teacherName) {
-        const mTeacher = text.match(/(?:任课教师|教师姓名|授课教师|被评教师|教师)[：:]\s*([^\n\r。；;|｜]{1,48})/);
+        const mTeacher = text.match(/(?:任课教师|教师姓名|授课教师|被评教师|主讲教师|评价对象|被评人|教师)[：:]\s*([^\n\r。；;|｜]{1,48})/);
         if (mTeacher && mTeacher[1]) {
           const cleanedTeacher = mTeacher[1]
             .split(/\s+(?:课程名称|课程名|课程代码|学分|院系|开课|职称)/)[0]
             .trim();
-          if (cleanedTeacher) {
+          if (cleanedTeacher && !/(?:评价|建议|希望|意见|得分|分数)/.test(cleanedTeacher)) {
             teacherName = cleanedTeacher;
+            teacherFromDom = true;
           }
         }
       }
       if (courseName && teacherName) break;
     }
+
+    // 补充策略 1：无冒号的邻接单元格 / label-value 结构（如 <td>任课教师</td><td>吴某某</td>）
+    if (!courseName) {
+      courseName = extractAdjacentFieldValue(doc, /^(?:课程名称|课程名|评价课程)[：:]?$/);
+    }
+    if (!teacherName) {
+      const adjTeacher = extractAdjacentFieldValue(doc, /^(?:任课教师|教师姓名|授课教师|被评教师|主讲教师|评价对象|被评人|教师|老师姓名)[：:]?$/);
+      if (adjTeacher && !/(?:评价|建议|希望|意见|得分|分数)/.test(adjTeacher)) {
+        teacherName = adjTeacher;
+        teacherFromDom = true;
+      }
+    }
+
+    // 补充策略 2：若采用 iView Tab 切换多位教师，读取当前激活标签名
+    if (!teacherName) {
+      const activeTab = doc.querySelector('.ivu-tabs-tab-active');
+      if (activeTab && isElementVisible(activeTab)) {
+        const tabText = (activeTab.textContent || '').replace(/\s+/g, ' ').trim();
+        const parsedTabTeacher = extractTeacherNameFromText(tabText)
+          || (/^[\u4e00-\u9fa5]{2,4}$/.test(tabText) && !/(?:课程|评价|列表|任务|首页|全部|信息|详情|总体)/.test(tabText) ? tabText : '');
+        if (parsedTabTeacher) {
+          teacherName = parsedTabTeacher;
+          teacherFromDom = true;
+        }
+      }
+    }
   } catch (e) {
     console.warn('[AutoEval] 解析答题页上下文失败:', e);
   }
 
-  // 若答题页未直接展示，回退读取二级列表页点击前保存的信息（5 分钟内有效）
+  // 仅当实时 DOM 未提取到且列表缓存处于 60 秒内且课程不冲突时，才允许使用列表缓存兜底
   const cached = getShareJSON(CURRENT_COURSE_KEY, null);
-  if (cached && cached.timestamp && Date.now() - cached.timestamp < 5 * 60 * 1000) {
-    if (!courseName && cached.courseName) courseName = cached.courseName;
-    if (!teacherName && cached.teacherName) teacherName = cached.teacherName;
+  const cacheFresh = Boolean(cached && cached.timestamp && Date.now() - cached.timestamp < 60 * 1000);
+  if (cacheFresh) {
+    const courseConflicts = Boolean(
+      courseName
+      && cached.courseName
+      && courseName !== cached.courseName
+      && !courseName.includes(cached.courseName)
+      && !cached.courseName.includes(courseName)
+    );
+    if (!courseName && cached.courseName) {
+      courseName = cached.courseName;
+    }
+    if (!teacherName && !courseConflicts && cached.teacherName) {
+      teacherName = cached.teacherName;
+    }
   }
 
-  return { courseName, teacherName };
+  return { courseName, teacherName, teacherFromDom };
 }
 
 /**
@@ -1134,6 +1469,12 @@ function extractTextareaMeta(textarea, doc) {
   const questionPrompt = (promptCandidates.find(Boolean) || '').slice(0, 100);
   const sectionHeader = sectionCandidates.filter(s => s !== questionPrompt).slice(0, 2).join(' | ').slice(0, 120);
 
+  if (!localTeacherName && localBlock && localBlock !== textarea) {
+    localTeacherName = extractAdjacentFieldValue(
+      localBlock,
+      /^(?:任课教师|教师姓名|授课教师|被评教师|主讲教师|评价对象|被评人|教师|老师姓名)[：:]?$/
+    );
+  }
   if (!localTeacherName) {
     localTeacherName = extractTeacherNameFromText(questionPrompt) || extractTeacherNameFromText(sectionHeader);
   }
@@ -1219,9 +1560,11 @@ function classifyTextareas(emptyTextareas, pageContext, doc) {
     bestCourseItem.kind = 'course_suggestion';
   }
 
-  // 为所有“评价老师”填空解析对应的教师姓名（多老师时严格避免张冠李戴）
+  // 为所有“评价老师”填空解析对应的教师姓名（实时 DOM 优先，多老师时严格避免张冠李戴）
   const teacherItems = items.filter(it => it.kind === 'teacher_eval');
-  const pageTeachers = splitTeacherNames(pageContext && pageContext.teacherName);
+  const hasAnyLocalTeacher = teacherItems.some(it => Boolean(it.localTeacherName));
+  const allowPageTeacherFallback = Boolean(pageContext && (pageContext.teacherFromDom || !hasAnyLocalTeacher));
+  const pageTeachers = allowPageTeacherFallback ? splitTeacherNames(pageContext && pageContext.teacherName) : [];
 
   teacherItems.forEach((item, idx) => {
     if (item.localTeacherName) {
@@ -1256,6 +1599,14 @@ async function processTextareas() {
 
   const cfg = getCommentConfig();
   const aiEnabled = isAIReady(cfg);
+  const presetsEnabled = Boolean(cfg.usePresets);
+
+  if (!aiEnabled && !presetsEnabled) {
+    console.log('[AutoEval] 已关闭 AI 与预设好评填充，所有主观填空题均保持留空。');
+    setStatusDetail('主观题已按设置全部留空');
+    return 0;
+  }
+
   const pageContext = extractEvalPageContext(doc);
   const recentComments = getRecentComments();
   const usedInPage = new Set();
@@ -1340,17 +1691,29 @@ async function processTextareas() {
         console.log(`[AutoEval] AI 生成教师评语成功${teacherTag}:`, commentText);
         setStatusDetail(`AI 教师评语已填入 (${teacherDone}/${teacherTotal})`);
       } catch (e) {
-        console.warn(`[AutoEval] AI 教师评语生成失败${teacherTag}，已自动回退至预设评语:`, e);
-        commentText = pickNextPresetPraise(cfg.presets, usedInPage, item.maxLength);
-        setStatusDetail('AI 请求异常，已用预设兜底');
+        if (presetsEnabled) {
+          console.warn(`[AutoEval] AI 教师评语生成失败${teacherTag}，已自动回退至预设评语:`, e);
+          commentText = pickNextPresetPraise(cfg.presets, usedInPage, item.maxLength);
+          setStatusDetail('AI 请求异常，已用预设兜底');
+        } else {
+          console.warn(`[AutoEval] AI 教师评语生成失败${teacherTag}且已关闭预设兜底，保持留空:`, e);
+          setStatusDetail('AI 请求异常，已按设置留空');
+          keepAlive();
+          continue;
+        }
       }
       keepAlive();
-    } else {
+    } else if (presetsEnabled) {
       commentText = pickNextPresetPraise(cfg.presets, usedInPage, item.maxLength);
       setStatusDetail(`已填入预设教师评语 (${teacherDone}/${teacherTotal})`);
+    } else {
+      continue;
     }
 
     setNativeTextareaValue(item.textarea, commentText);
+    if (item.resolvedTeacherName) {
+      recordSeenTeacherName(item.resolvedTeacherName);
+    }
     usedInPage.add(commentText);
     recentComments.push(commentText);
     recordRecentComment(commentText);
@@ -1404,9 +1767,10 @@ async function submitAndConfirm() {
     })();
 
     if (confirmBtn) {
-      // 更新完成计数
+      // 更新完成计数并立即清空当前课程缓存，防止串入下一门课/下一位老师
       let completedCount = parseInt(getShareData(COMPLETED_COUNT_KEY) || '0', 10);
       setShareData(COMPLETED_COUNT_KEY, (completedCount + 1).toString());
+      clearCurrentCourseInfo();
 
       confirmBtn.click();
       keepAlive();
@@ -1463,18 +1827,10 @@ function isChildListPage() {
 
 function isAnswerPage() {
   const doc = getPageDocument();
-  const hasSliders = doc.querySelector('.ivu-slider') !== null;
-  const hasRadioGroups = doc.querySelector('.ivu-radio-group') !== null;
-  
-  // 必须是当前屏幕可见的滑动条或单选组，防止 SPA 框架隐藏缓存干扰
-  let visibleForm = false;
-  if (hasSliders) {
-    visibleForm = isElementVisible(doc.querySelector('.ivu-slider'));
-  }
-  if (!visibleForm && hasRadioGroups) {
-    visibleForm = isElementVisible(doc.querySelector('.ivu-radio-group'));
-  }
-  return visibleForm;
+  // 必须是当前屏幕真正可见的滑动条或单选组，防止 SPA 框架隐藏缓存干扰
+  const hasVisibleSlider = Array.from(doc.querySelectorAll('.ivu-slider')).some(isElementVisible);
+  if (hasVisibleSlider) return true;
+  return Array.from(doc.querySelectorAll('.ivu-radio-group')).some(isElementVisible);
 }
 
 /**
@@ -1511,6 +1867,7 @@ async function handleAnswerPage() {
  */
 async function handleListPage() {
   console.log("[AutoEval] 进入二级课程列表页，正在寻找可评教课程...");
+  clearCurrentCourseInfo();
   await sleep(CONFIG.pageLoadDelay);
   const doc = getPageDocument();
 
@@ -1614,6 +1971,7 @@ async function handleListPage() {
  */
 async function handleParentListPage() {
   console.log("[AutoEval] 进入一级任务列表页，正在寻找未完成的评教类别...");
+  clearCurrentCourseInfo();
   await sleep(CONFIG.pageLoadDelay);
   const doc = getPageDocument();
 
@@ -1711,6 +2069,10 @@ function createFloatingPanel() {
   const providerOptionsHtml = Object.keys(LLM_PROVIDERS).map(key => {
     const selected = cfg.provider === key ? ' selected' : '';
     return `<option value="${key}"${selected}>${LLM_PROVIDERS[key].name}</option>`;
+  }).join('');
+  const thinkingOptionsHtml = Object.keys(THINKING_LEVELS).map(key => {
+    const selected = cfg.thinkingLevel === key ? ' selected' : '';
+    return `<option value="${key}"${selected}>${THINKING_LEVELS[key].label}</option>`;
   }).join('');
 
   const panel = doc.createElement('div');
@@ -1877,7 +2239,7 @@ function createFloatingPanel() {
             " />
           </div>
 
-          <div style="margin-bottom: 8px;">
+          <div style="margin-bottom: 7px;">
             <div style="color: #6b7280; margin-bottom: 3px;">模型名称</div>
             <input id="eval-ai-model" type="text" placeholder="例如 deepseek-flash / claude-sonnet-5-5" style="
               width: 100%;
@@ -1894,7 +2256,24 @@ function createFloatingPanel() {
             " />
           </div>
 
-          <div style="margin-bottom: 10px;">
+          <div style="margin-bottom: 7px;">
+            <div style="color: #6b7280; margin-bottom: 3px;">思考强度（更高可降低幻觉与串名）</div>
+            <select id="eval-ai-thinking" style="
+              width: 100%;
+              height: 30px;
+              margin: 0;
+              padding: 4px 8px;
+              border: 1px solid #d1ddd7;
+              border-radius: 6px;
+              font-size: 12px;
+              background: #fff;
+              color: #1f2937;
+              box-sizing: border-box;
+              font-family: inherit;
+            ">${thinkingOptionsHtml}</select>
+          </div>
+
+          <div style="margin-bottom: 8px;">
             <div style="color: #6b7280; margin-bottom: 3px;">接口地址 (Base URL)</div>
             <input id="eval-ai-baseurl" type="text" placeholder="https://api.deepseek.com/v1" style="
               width: 100%;
@@ -1911,9 +2290,12 @@ function createFloatingPanel() {
             " />
           </div>
 
-          <div style="border-top: 1px solid #eef3f0; padding-top: 10px; margin-bottom: 8px;">
+          <div style="border-top: 1px solid #eef3f0; padding-top: 9px; margin-bottom: 8px;">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
-              <span style="font-weight: 600; color: #1f2937;">通用预设好评（每行一条）</span>
+              <label style="display: flex; align-items: center; gap: 6px; font-weight: 600; color: #1f2937; cursor: pointer; user-select: none;">
+                <input id="eval-presets-enabled" type="checkbox" style="margin: 0; accent-color: #1a7f5a; cursor: pointer;" />
+                <span>启用预设好评（关则留空）</span>
+              </label>
               <button id="eval-reset-presets" type="button" style="
                 background: none;
                 border: none;
@@ -1924,20 +2306,22 @@ function createFloatingPanel() {
                 user-select: none;
               ">恢复默认</button>
             </div>
-            <textarea id="eval-presets-input" rows="3" style="
-              width: 100%;
-              padding: 6px 8px;
-              border: 1px solid #d1ddd7;
-              border-radius: 6px;
-              font-size: 11px;
-              line-height: 1.5;
-              box-sizing: border-box;
-              color: #1f2937;
-              resize: vertical;
-              font-family: inherit;
-            "></textarea>
-            <div style="font-size: 11px; color: #6b7280; margin-top: 3px; line-height: 1.45;">
-              未填 Key 时：评价老师轮换预设（多老师分别填入），“对课程的希望与建议”留空；启用 AI 时一并生成课程建议。
+            <div id="eval-presets-box">
+              <textarea id="eval-presets-input" rows="3" style="
+                width: 100%;
+                padding: 6px 8px;
+                border: 1px solid #d1ddd7;
+                border-radius: 6px;
+                font-size: 11px;
+                line-height: 1.5;
+                box-sizing: border-box;
+                color: #1f2937;
+                resize: vertical;
+                font-family: inherit;
+              "></textarea>
+              <div style="font-size: 11px; color: #6b7280; margin-top: 3px; line-height: 1.45;">
+                每行一条；关闭此项且未启用 AI 时，全部简答题留空；开启 AI 时关闭此项则异常不填预设。
+              </div>
             </div>
           </div>
 
@@ -2002,21 +2386,32 @@ function createFloatingPanel() {
   const aiKeyInput = doc.getElementById('eval-ai-key');
   const keyVisibilityBtn = doc.getElementById('eval-key-visibility');
   const aiModelInput = doc.getElementById('eval-ai-model');
+  const aiThinkingSelect = doc.getElementById('eval-ai-thinking');
   const aiBaseUrlInput = doc.getElementById('eval-ai-baseurl');
+  const presetsEnabledInput = doc.getElementById('eval-presets-enabled');
+  const presetsBox = doc.getElementById('eval-presets-box');
   const presetsInput = doc.getElementById('eval-presets-input');
   const resetPresetsBtn = doc.getElementById('eval-reset-presets');
   const testAiBtn = doc.getElementById('eval-test-ai-btn');
   const saveCfgBtn = doc.getElementById('eval-save-cfg-btn');
   const feedbackEl = doc.getElementById('eval-cfg-feedback');
 
+  function syncPresetsBoxVisual() {
+    const enabled = presetsEnabledInput.checked;
+    presetsBox.style.opacity = enabled ? '1' : '0.5';
+  }
+
   // 初始化表单值
   function populateSettingsForm(c) {
     aiEnabledInput.checked = Boolean(c.useAI);
+    presetsEnabledInput.checked = Boolean(c.usePresets);
     aiProviderSelect.value = LLM_PROVIDERS[c.provider] ? c.provider : 'custom';
     aiKeyInput.value = c.apiKey || '';
     aiModelInput.value = c.model || '';
+    aiThinkingSelect.value = resolveThinkingLevel(c);
     aiBaseUrlInput.value = c.baseUrl || '';
     presetsInput.value = (c.presets || DEFAULT_PRESET_PRAISES).join('\n');
+    syncPresetsBoxVisual();
   }
 
   function showFeedback(message, isError) {
@@ -2037,9 +2432,11 @@ function createFloatingPanel() {
   function readAndSaveSettings() {
     const saved = saveCommentConfig({
       useAI: aiEnabledInput.checked,
+      usePresets: presetsEnabledInput.checked,
       provider: aiProviderSelect.value,
       apiKey: aiKeyInput.value.trim(),
       model: aiModelInput.value.trim(),
+      thinkingLevel: aiThinkingSelect.value,
       baseUrl: aiBaseUrlInput.value.trim(),
       presets: parsePresetLines(presetsInput.value),
     });
@@ -2058,8 +2455,13 @@ function createFloatingPanel() {
     }
     const c = getCommentConfig();
     if (isAIReady(c)) {
-      modeHintEl.textContent = `评语：AI 生成 · ${c.model}`;
+      const tShort = THINKING_LEVELS[resolveThinkingLevel(c)].shortLabel;
+      const prefix = c.usePresets ? 'AI' : '仅 AI';
+      modeHintEl.textContent = `评语：${prefix} · ${c.model}（${tShort}）`;
       modeHintEl.style.color = '#1a7f5a';
+    } else if (!c.usePresets) {
+      modeHintEl.textContent = '评语：主观题全部留空';
+      modeHintEl.style.color = '#6b7280';
     } else if (c.useAI && !c.apiKey) {
       modeHintEl.textContent = `评语：未填 Key，自动用预设 (${c.presets.length} 条)`;
       modeHintEl.style.color = '#9a6700';
@@ -2110,6 +2512,8 @@ function createFloatingPanel() {
     keyVisibilityBtn.textContent = isPassword ? '隐藏' : '显示';
   });
 
+  presetsEnabledInput.addEventListener('change', syncPresetsBoxVisual);
+
   // 恢复默认预设
   resetPresetsBtn.addEventListener('click', () => {
     presetsInput.value = DEFAULT_PRESET_PRAISES.join('\n');
@@ -2120,7 +2524,11 @@ function createFloatingPanel() {
   saveCfgBtn.addEventListener('click', () => {
     const saved = readAndSaveSettings();
     if (isAIReady(saved)) {
-      showFeedback(`已保存：将使用 ${saved.model} 生成独特短评，异常时回退 ${saved.presets.length} 条预设。`, false);
+      const tShort = THINKING_LEVELS[resolveThinkingLevel(saved)].shortLabel;
+      const fallbackDesc = saved.usePresets ? `异常时回退 ${saved.presets.length} 条预设` : '异常时保持留空';
+      showFeedback(`已保存：将使用 ${saved.model}（${tShort}）生成独特短评，${fallbackDesc}。`, false);
+    } else if (!saved.usePresets) {
+      showFeedback('已保存：已关闭 AI 与预设好评，所有主观简答题将全部留空。', false);
     } else if (saved.useAI && !saved.apiKey) {
       showFeedback(`已保存：暂未填写 API Key，将自动使用 ${saved.presets.length} 条预设好评轮换。`, false);
     } else {
@@ -2207,15 +2615,20 @@ function createFloatingPanel() {
     if (currentState === 'running') {
       setShareData(STATE_KEY, 'idle');
       setStatusDetail('');
+      clearCurrentCourseInfo();
       updateUI('idle');
     } else {
-      // 启动前自动保存面板里可能未保存的设置修改
+      // 启动前自动保存面板里可能未保存的设置修改，并清理上一轮残留的课程/评语缓存
       const activeCfg = readAndSaveSettings();
+      const tShort = THINKING_LEVELS[resolveThinkingLevel(activeCfg)].shortLabel;
       const modeDesc = isAIReady(activeCfg)
-        ? `大模型生成（${activeCfg.model}，失败自动回退预设）`
-        : `预设好评随机轮换（共 ${activeCfg.presets.length} 条）`;
+        ? `大模型生成（${activeCfg.model} · ${tShort}，${activeCfg.usePresets ? '失败回退预设' : '失败保持留空'}）`
+        : (activeCfg.usePresets
+          ? `预设好评随机轮换（共 ${activeCfg.presets.length} 条，课程建议留空）`
+          : '主观题全部留空（不填写任何评价文本框）');
       const confirmed = confirm(`请确保已切换到评教首页（任务分类列表页）！\n当前评语模式：${modeDesc}\n\n点击“确定”开始自动评教。`);
       if (confirmed) {
+        clearRunCaches();
         setShareData(STATE_KEY, 'running');
         setShareData(COMPLETED_COUNT_KEY, '0');
         setStatusDetail('');

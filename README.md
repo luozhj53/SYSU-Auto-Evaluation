@@ -20,10 +20,10 @@
 - **🎚️ Vue Slider 滑动题完美解决**：
   针对 iView 自定义滑动条（Slider）组件进行了深度穿透。优先通过 `unsafeWindow` 直接修改 Vue 内部状态（currentValue），并派发 input 和 change 事件，备用方案则模拟鼠标按下和抬起事件拉满滑块，确保表单顺利提交。
 - **✍️ 主观题多模式自动填充（多教师适配 + 课程建议区分 + 可选大模型生成）**：
-  - **多条通用好评预设轮换**：内置 10 条风格自然、适用于各类课程的正向评语，采用洗牌袋策略自动不重复轮换，并支持在悬浮窗中自由增删改或一键恢复默认。
+  - **可开关预设好评（默认全部留空）**：内置 10 条风格自然、适用于各类课程的正向评语，默认处于**关闭**状态（即默认所有简答题均留空）；在悬浮窗勾选 **“启用预设好评（关则留空）”** 后，采用洗牌袋策略自动不重复轮换并支持自由编辑；开启 AI 时若保持关闭预设，接口异常也不填预设好评。
   - **智能区分“评价老师”与“对课程的希望与建议”**：支持**多名任课教师**的合班/协同授课课程，自动识别每位老师的评价区块并分别生成不重复的独立评语；同时识别每门课唯一的“对课程的希望与建议”填空——已配置并启用 API Key 时由 AI 生成积极正面、无批评意味的课程寄语，未配置 API Key 时该项自动保持留空。
   - **可选填入 API Key 由大模型生成独特短评**：支持 **DeepSeek、Anthropic (Claude)、Google Gemini、OpenAI、小米 MiMo、阿里云百炼（通义千问）、智谱 GLM、Moonshot（Kimi）、硅基流动** 及任意 OpenAI / Anthropic 兼容接口，默认预设各家**高性价比、响应快的主力模型**；自动读取当前课程名、各任课教师及主观题题干生成 18～50 字的自然短评，并结合近期评语历史避免句式重复。
-  - **多协议与思考强度自适应**：同时原生兼容 OpenAI Chat Completions 与 Anthropic Messages API（`/v1/messages`），并针对短评场景自动关闭思考或降至最低档（如 DeepSeek/MiMo `thinking.type="disabled"`、GPT-6 Luna `reasoning_effort="none"`、Claude 5 `effort="low"`、Gemini 4 / GLM-5.3 `reasoning_effort="low"`、Qwen/硅基流动 `enable_thinking=false`），兼顾速度与极低 token 消耗；通过 `GM_xmlhttpRequest` 绕过跨域限制，AI 异常时教师评语平滑回退预设好评、课程建议保持留空。
+  - **多协议与可选思考强度（低幻觉防串名）**：同时原生兼容 OpenAI Chat Completions 与 Anthropic Messages API（`/v1/messages`），支持在悬浮窗自由选择 **4 档思考强度（关闭思考·极速 / 低思考·均衡推荐 / 中思考·更低幻觉 / 高思考·严谨）**，自动按各家官方规范映射对应参数（`thinking` / `reasoning_effort` / `output_config.effort` / `enable_thinking` + `thinking_budget`）并动态放大超时与续命心跳；同时内置历史脱敏与教师姓氏一致性强校验，彻底避免切课缓存串名；通过 `GM_xmlhttpRequest` 绕过跨域限制，AI 异常时教师评语平滑回退预设好评、课程建议保持留空。
 - **🖥️ 独立悬浮控制面板**：
   在顶级窗口中渲染一个精致克制的控制面板，支持自由拖拽、最小化、展开“评语与 AI 设置”抽屉（含一键“测试生成”），并实时显示当前评语模式与已评教的课程门数。
 - **🛡️ 30秒无响应超时防死锁**：
@@ -54,21 +54,21 @@
 1. 登录 [中山大学评教系统](https://pjxt.sysu.edu.cn/)，并进入**评教任务**页面。
 2. 页面加载完成后，右上角会出现 **中大自动评教** 悬浮控制面板。
 3. **（可选）自定义评语或开启大模型生成**：
-   - **默认模式（无需配置）**：脚本自动对每位任课教师的评价填空从内置 10 条通用好评中随机不重复轮换填入，“对课程的希望与建议”保持留空；点击 **“评语与 AI 设置”** 还可自行编辑预设列表。
-   - **AI 生成独特短评**：展开 **“评语与 AI 设置”**，选择服务商并填入 `API Key`（留空则仅使用预设），可点击 **“测试生成”** 预览效果后保存；开启后不仅会为每位任课教师分别生成独立短评，也会同步为每门课的“对课程的希望与建议”生成一条课程向短建议。各服务商默认预设均选用适合短评场景的**高性价比快模型**（支持在面板中自由改写为更强或更轻量的型号）：
+   - **默认模式（全留空） / 预设好评模式（无需 API Key）**：脚本默认将“启用大模型”“启用预设好评”与“思考强度”全部设为关闭，即**默认所有主观简答题全部留空**；若希望自动为每位任课教师随机填入预设好评，展开 **“评语与 AI 设置”** 勾选 **“启用预设好评（关则留空）”** 即可（“对课程的希望与建议”仍保持留空）。
+   - **AI 生成独特短评**：展开 **“评语与 AI 设置”**，选择服务商、按需上调 **思考强度**（默认 `关闭思考 · 极速省流`，需要更低幻觉可选 `低思考` / `中思考` / `高思考`）并填入 `API Key`，可点击 **“测试生成”** 预览效果后保存；开启后不仅会为每位任课教师分别生成独立短评，也会同步为每门课的“对课程的希望与建议”生成积极正面的课程寄语。各服务商默认预设如下（支持在面板中自由改写模型）：
 
-     | 服务商 | 默认高性价比模型 ID | 思考强度优化 | 默认接口地址 (Base URL) |
+     | 服务商 | 默认高性价比模型 ID | 可选思考强度映射（关 / 低 / 中 / 高） | 默认接口地址 (Base URL) |
      | :--- | :--- | :--- | :--- |
-     | DeepSeek | `deepseek-flash` *(V4.1-Flash)* | 关闭思考 (`disabled`) | `https://api.deepseek.com/v1` |
-     | Anthropic (Claude) | `claude-sonnet-5-5` | 最低档 (`effort: low`) | `https://api.anthropic.com/v1` |
-     | Google Gemini | `gemini-4-hydrogen` | 最低档 (`low`) | `https://generativelanguage.googleapis.com/v1beta/openai` |
-     | OpenAI | `gpt-6-luna` | 关闭思考 (`none`) | `https://api.openai.com/v1` |
-     | 小米 MiMo | `mimo-v2.6-flash` | 关闭思考 (`disabled`) | `https://api.xiaomimimo.com/v1` *(Token Plan 可改 `token-plan-cn.xiaomimimo.com/v1`)* |
-     | 阿里云百炼 (通义千问) | `qwen3.8-flash` | 关闭思考 (`enable_thinking: false`) | `https://dashscope.aliyuncs.com/compatible-mode/v1` |
-     | 智谱清言 (GLM) | `glm-5.3-flash` | 最低档 (`enabled` + `low`) | `https://open.bigmodel.cn/api/paas/v4` |
-     | Moonshot (Kimi) | `kimi-k3.1-pro` | 默认 | `https://api.moonshot.cn/v1` *(海外 Key 可改 `api.moonshot.ai/v1`)* |
-     | 硅基流动 (SiliconFlow) | `deepseek-ai/DeepSeek-V4.1-Flash` | 关闭思考 (`enable_thinking: false`) | `https://api.siliconflow.cn/v1` |
-     | 自定义 | 手动填写 | 自动兼容 | 支持 OpenAI 或 Anthropic 兼容地址 |
+     | DeepSeek | `deepseek-flash` *(V4.1-Flash)* | `disabled` / `enabled+low` / `enabled` / `enabled+high` | `https://api.deepseek.com/v1` |
+     | Anthropic (Claude) | `claude-sonnet-5-5` | `effort`: `low` / `low` / `medium` / `high` | `https://api.anthropic.com/v1` |
+     | Google Gemini | `gemini-4-hydrogen` | `reasoning_effort`: `low` / `low` / `medium` / `high` | `https://generativelanguage.googleapis.com/v1beta/openai` |
+     | OpenAI | `gpt-6-luna` | `reasoning_effort`: `none` / `low` / `medium` / `high` | `https://api.openai.com/v1` |
+     | 小米 MiMo | `mimo-v2.6-flash` | `thinking`: `disabled` / `enabled`（按档递增输出预算） | `https://api.xiaomimimo.com/v1` *(Token Plan 可改 `token-plan-cn.xiaomimimo.com/v1`)* |
+     | 阿里云百炼 (通义千问) | `qwen3.8-flash` | `enable_thinking`: `false` / `true` (`budget`: 512 / 1536 / 3072) | `https://dashscope.aliyuncs.com/compatible-mode/v1` |
+     | 智谱清言 (GLM) | `glm-5.3-flash` | `enabled` + `reasoning_effort`: `low` / `low` / `high` / `max` | `https://open.bigmodel.cn/api/paas/v4` |
+     | Moonshot (Kimi) | `kimi-k3.1-pro` | 沿用官方默认（按档递增 `max_tokens`） | `https://api.moonshot.cn/v1` *(海外 Key 可改 `api.moonshot.ai/v1`)* |
+     | 硅基流动 (SiliconFlow) | `deepseek-ai/DeepSeek-V4.1-Flash` | `enable_thinking`: `false` / `true` (`budget`: 512 / 1536 / 3072) | `https://api.siliconflow.cn/v1` |
+     | 自定义 | 手动填写 | 自动兼容（按档递增 `max_tokens`） | 支持 OpenAI 或 Anthropic 兼容地址 |
 
    - *注：首次通过油猴向外部 API 发起请求时，Tampermonkey 可能会弹出跨域授权提示，选择“始终允许该域名”即可。*
 4. 确保页面处于“一级评教分类任务页”后，点击悬浮窗中的 **“开始评教”** 按钮。（如下图）
