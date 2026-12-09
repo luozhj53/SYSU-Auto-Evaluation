@@ -3,7 +3,7 @@
 // @name:en            SYSU Auto Evaluation
 // @name:zh            中大自动评教
 // @namespace          https://github.com/luozhj53/sysu-auto-evaluation
-// @version            1.4.0
+// @version            1.4.1
 // @description        中山大学评教系统学生自动评教脚本（客观题默认全好评、主观题默认留空，可选配置 API Key 由大模型生成教师评价与课程建议）
 // @description:en     Automatic Script for Student Evaluation from Academic Affairs System of Sun Yat-sen University (Optional API Key for LLM teacher comments and course suggestions)
 // @description:zh     中山大学评教系统学生自动评教脚本（客观题默认全好评、主观题默认留空，可选配置 API Key 由大模型生成教师评价与课程建议）
@@ -86,6 +86,7 @@
     baseUrl: LLM_PROVIDERS.deepseek.baseUrl,
     model: LLM_PROVIDERS.deepseek.model,
     thinkingLevel: 'off',
+    theme: 'light',
   };
 
   const TEACHER_FOCUS_HINTS = [
@@ -211,6 +212,7 @@
       const lv = cfg && cfg.thinkingLevel;
       return THINKING_LEVELS[lv] ? lv : DEFAULT_COMMENT_CONFIG.thinkingLevel;
     },
+    resolveTheme: (cfg) => (cfg && cfg.theme === 'dark' ? 'dark' : 'light'),
     load() {
       const merged = Object.assign({}, DEFAULT_COMMENT_CONFIG, Storage.getJSON(KEYS.commentCfg, null) || {});
       merged.provider = LLM_PROVIDERS[merged.provider] ? merged.provider : 'custom';
@@ -219,11 +221,13 @@
       merged.baseUrl = typeof merged.baseUrl === 'string' ? merged.baseUrl.trim() : '';
       merged.model = typeof merged.model === 'string' ? merged.model.trim() : '';
       merged.thinkingLevel = this.resolveThinkingLevel(merged);
+      merged.theme = this.resolveTheme(merged);
       return merged;
     },
     save(partial) {
       const next = Object.assign({}, this.load(), partial || {});
       next.thinkingLevel = this.resolveThinkingLevel(next);
+      next.theme = this.resolveTheme(next);
       Storage.setJSON(KEYS.commentCfg, next);
       return next;
     },
@@ -1447,37 +1451,52 @@
    * ======================================================================== */
 
   const FloatingPanel = (() => {
+    const ICON_SUN = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>';
+    const ICON_MOON = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
+
     const STYLE_CSS = `
-      #auto-eval-panel { position: fixed; top: 20px; right: 20px; z-index: 99999; width: 248px; max-height: calc(100vh - 40px); overflow-y: auto; background: #fff; border: 1px solid #d5e2dc; border-radius: 12px; box-shadow: 0 8px 28px rgba(15,35,25,.12); padding: 14px 16px; box-sizing: border-box; color: #1f2937; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif; transition: width .2s ease; }
+      #auto-eval-panel { --ae-bg: #fff; --ae-surface: #f6f9f7; --ae-input-bg: #fff; --ae-border: #d5e2dc; --ae-border-subtle: #e7eeea; --ae-input-border: #d1ddd7; --ae-text: #1f2937; --ae-text-muted: #4b5563; --ae-text-dim: #6b7280; --ae-accent: #1a7f5a; --ae-accent-text: #1a7f5a; --ae-warn-text: #9a6700; --ae-shadow: 0 8px 28px rgba(15,35,25,.12); --ae-fb-bg: #f4f8f6; --ae-fb-border: #d7e7df; --ae-fb-text: #1f513d; --ae-err-bg: #fdf3f2; --ae-err-border: #f2c8c5; --ae-err-text: #9f2c24; --ae-seg-bg: #eef3f0; --ae-seg-active: #fff; --ae-seg-icon: #7d8b85; --ae-seg-active-icon: #1a7f5a; color-scheme: light; position: fixed; top: 20px; right: 20px; z-index: 99999; width: 256px; max-height: calc(100vh - 40px); overflow-y: auto; background: var(--ae-bg); border: 1px solid var(--ae-border); border-radius: 12px; box-shadow: var(--ae-shadow); padding: 14px 16px; box-sizing: border-box; color: var(--ae-text); font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif; transition: width .2s ease, background-color .18s ease, border-color .18s ease, color .18s ease; }
+      #auto-eval-panel.is-dark { --ae-bg: #161b19; --ae-surface: #1e2623; --ae-input-bg: #111614; --ae-border: #2a3631; --ae-border-subtle: #24302b; --ae-input-border: #2f3d37; --ae-text: #e6ece9; --ae-text-muted: #b6c2bc; --ae-text-dim: #8a9992; --ae-accent: #1f8f66; --ae-accent-text: #4ac495; --ae-warn-text: #e0b055; --ae-shadow: 0 10px 30px rgba(0,0,0,.45); --ae-fb-bg: #1a2823; --ae-fb-border: #29463b; --ae-fb-text: #9bd9be; --ae-err-bg: #2c1b1a; --ae-err-border: #592e2b; --ae-err-text: #f3a6a0; --ae-seg-bg: #212a26; --ae-seg-active: #2e3b35; --ae-seg-icon: #7a8a83; --ae-seg-active-icon: #e6ece9; color-scheme: dark; }
       #auto-eval-panel.is-open { width: 312px; }
-      #auto-eval-panel.is-mini { width: 168px; }
+      #auto-eval-panel.is-mini { width: 172px; }
       #auto-eval-panel * { box-sizing: border-box; font-family: inherit; }
-      #auto-eval-panel .ae-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+      #auto-eval-panel .ae-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 10px; }
       #auto-eval-panel.is-mini .ae-head { margin-bottom: 0; }
-      #auto-eval-panel .ae-drag { display: flex; align-items: center; gap: 6px; flex: 1; font-size: 15px; font-weight: 600; color: #1a7f5a; cursor: move; user-select: none; }
-      #auto-eval-panel .ae-dot { width: 8px; height: 8px; border-radius: 50%; background: #1a7f5a; display: inline-block; }
-      #auto-eval-panel .ae-mini-btn { background: transparent; border: none; font-size: 16px; line-height: 1; padding: 2px 6px; cursor: pointer; color: #8c9993; user-select: none; border-radius: 4px; }
-      #auto-eval-panel .ae-status { font-size: 13px; color: #4b5563; text-align: center; margin-bottom: 4px; line-height: 1.4; }
-      #auto-eval-panel .ae-hint { font-size: 11px; color: #6b7280; text-align: center; margin-bottom: 12px; line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      #auto-eval-panel .ae-btn-primary { width: 100%; padding: 9px 0; background: #1a7f5a; color: #fff; border: none; border-radius: 8px; font-size: 14px; font-weight: 600; cursor: pointer; user-select: none; transition: background .15s; }
+      #auto-eval-panel .ae-drag { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; font-size: 15px; font-weight: 600; color: var(--ae-accent-text); cursor: move; user-select: none; white-space: nowrap; }
+      #auto-eval-panel .ae-dot { width: 8px; height: 8px; flex-shrink: 0; border-radius: 50%; background: var(--ae-accent); display: inline-block; }
+      #auto-eval-panel .ae-head-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+      #auto-eval-panel .ae-theme-switch { display: inline-flex; align-items: center; gap: 1px; padding: 2px; border-radius: 7px; background: var(--ae-seg-bg); }
+      #auto-eval-panel.is-mini .ae-theme-switch { display: none; }
+      #auto-eval-panel .ae-theme-btn { width: 22px; height: 22px; padding: 0; margin: 0; border: none; border-radius: 5px; background: transparent; color: var(--ae-seg-icon); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; transition: background-color .15s, color .15s; }
+      #auto-eval-panel .ae-theme-btn:hover { color: var(--ae-text); }
+      #auto-eval-panel .ae-theme-btn.is-active { background: var(--ae-seg-active); color: var(--ae-seg-active-icon); box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+      #auto-eval-panel .ae-mini-btn { background: transparent; border: none; font-size: 16px; line-height: 1; padding: 2px 5px; cursor: pointer; color: var(--ae-text-dim); user-select: none; border-radius: 4px; }
+      #auto-eval-panel .ae-mini-btn:hover { color: var(--ae-text); }
+      #auto-eval-panel .ae-status { font-size: 13px; color: var(--ae-text-muted); text-align: center; margin-bottom: 4px; line-height: 1.4; }
+      #auto-eval-panel .ae-status.is-accent { color: var(--ae-accent-text); }
+      #auto-eval-panel .ae-hint { font-size: 11px; color: var(--ae-text-dim); text-align: center; margin-bottom: 12px; line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      #auto-eval-panel .ae-hint.is-accent { color: var(--ae-accent-text); }
+      #auto-eval-panel .ae-hint.is-warn { color: var(--ae-warn-text); }
+      #auto-eval-panel .ae-btn-primary { width: 100%; padding: 9px 0; background: var(--ae-accent); color: #fff; border: none; border-radius: 8px; font-size: 14px; font-weight: 600; cursor: pointer; user-select: none; transition: background .15s; }
       #auto-eval-panel .ae-btn-primary.is-stop { background: #c93b32; }
-      #auto-eval-panel .ae-btn-toggle { width: 100%; margin-top: 8px; padding: 6px 8px; background: #f6f9f7; color: #374151; border: 1px solid #e2ebe6; border-radius: 7px; font-size: 12px; cursor: pointer; user-select: none; }
-      #auto-eval-panel .ae-drawer { display: none; margin-top: 12px; padding-top: 12px; border-top: 1px solid #e7eeea; font-size: 12px; color: #374151; }
+      #auto-eval-panel .ae-btn-toggle { width: 100%; margin-top: 8px; padding: 6px 8px; background: var(--ae-surface); color: var(--ae-text); border: 1px solid var(--ae-border-subtle); border-radius: 7px; font-size: 12px; cursor: pointer; user-select: none; }
+      #auto-eval-panel .ae-drawer { display: none; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--ae-border-subtle); font-size: 12px; color: var(--ae-text-muted); }
       #auto-eval-panel.is-open .ae-drawer { display: block; }
       #auto-eval-panel.is-mini .ae-body { display: none; }
-      #auto-eval-panel .ae-check { display: flex; align-items: center; gap: 6px; font-weight: 600; color: #1f2937; cursor: pointer; user-select: none; }
-      #auto-eval-panel .ae-check input { margin: 0; accent-color: #1a7f5a; cursor: pointer; }
+      #auto-eval-panel .ae-check { display: flex; align-items: center; gap: 6px; font-weight: 600; color: var(--ae-text); cursor: pointer; user-select: none; }
+      #auto-eval-panel .ae-check input { margin: 0; accent-color: var(--ae-accent); cursor: pointer; }
       #auto-eval-panel .ae-field { margin-bottom: 7px; }
       #auto-eval-panel .ae-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 3px; }
-      #auto-eval-panel .ae-label { color: #6b7280; margin-bottom: 3px; }
-      #auto-eval-panel .ae-link-btn { background: none; border: none; color: #1a7f5a; font-size: 11px; padding: 0; margin: 0; cursor: pointer; user-select: none; }
-      #auto-eval-panel .ae-input { width: 100%; height: 30px; margin: 0; padding: 4px 8px; border: 1px solid #d1ddd7; border-radius: 6px; font-size: 12px; color: #1f2937; background: #fff; }
-      #auto-eval-panel .ae-caption { font-size: 11px; color: #6b7280; margin-top: 4px; line-height: 1.45; }
+      #auto-eval-panel .ae-label { color: var(--ae-text-dim); margin-bottom: 3px; }
+      #auto-eval-panel .ae-label-inline { color: var(--ae-text-dim); }
+      #auto-eval-panel .ae-link-btn { background: none; border: none; color: var(--ae-accent-text); font-size: 11px; padding: 0; margin: 0; cursor: pointer; user-select: none; }
+      #auto-eval-panel .ae-input { width: 100%; height: 30px; margin: 0; padding: 4px 8px; border: 1px solid var(--ae-input-border); border-radius: 6px; font-size: 12px; color: var(--ae-text); background: var(--ae-input-bg); }
+      #auto-eval-panel .ae-caption { font-size: 11px; color: var(--ae-text-dim); margin-top: 4px; line-height: 1.45; }
       #auto-eval-panel .ae-actions { display: flex; gap: 8px; margin-top: 10px; }
-      #auto-eval-panel .ae-btn-outline { flex: 1; padding: 6px 0; background: #fff; color: #1a7f5a; border: 1px solid #1a7f5a; border-radius: 6px; font-size: 12px; cursor: pointer; user-select: none; }
-      #auto-eval-panel .ae-btn-solid { flex: 1; padding: 6px 0; background: #1a7f5a; color: #fff; border: 1px solid #1a7f5a; border-radius: 6px; font-size: 12px; font-weight: 500; cursor: pointer; user-select: none; }
-      #auto-eval-panel .ae-feedback { display: none; margin-top: 8px; padding: 7px 8px; border-radius: 6px; font-size: 11px; line-height: 1.45; word-break: break-word; border: 1px solid #d7e7df; background: #f4f8f6; color: #1f513d; }
-      #auto-eval-panel .ae-feedback.is-err { background: #fdf3f2; border-color: #f2c8c5; color: #9f2c24; }
+      #auto-eval-panel .ae-btn-outline { flex: 1; padding: 6px 0; background: transparent; color: var(--ae-accent-text); border: 1px solid var(--ae-accent); border-radius: 6px; font-size: 12px; cursor: pointer; user-select: none; }
+      #auto-eval-panel .ae-btn-solid { flex: 1; padding: 6px 0; background: var(--ae-accent); color: #fff; border: 1px solid var(--ae-accent); border-radius: 6px; font-size: 12px; font-weight: 500; cursor: pointer; user-select: none; }
+      #auto-eval-panel .ae-feedback { display: none; margin-top: 8px; padding: 7px 8px; border-radius: 6px; font-size: 11px; line-height: 1.45; word-break: break-word; border: 1px solid var(--ae-fb-border); background: var(--ae-fb-bg); color: var(--ae-fb-text); }
+      #auto-eval-panel .ae-feedback.is-err { background: var(--ae-err-bg); border-color: var(--ae-err-border); color: var(--ae-err-text); }
     `;
 
     function notify(msg, icon) {
@@ -1520,7 +1539,13 @@
       card.innerHTML = `
         <div class="ae-head">
           <div id="eval-drag-handle" class="ae-drag"><span class="ae-dot"></span><span>中大自动评教</span></div>
-          <button id="eval-minimize-btn" class="ae-mini-btn" type="button" title="最小化">−</button>
+          <div class="ae-head-actions">
+            <div class="ae-theme-switch" role="group" aria-label="浅色/深色主题切换">
+              <button id="eval-theme-light" class="ae-theme-btn" type="button" title="白色模式" aria-label="切换白色模式">${ICON_SUN}</button>
+              <button id="eval-theme-dark" class="ae-theme-btn" type="button" title="黑色模式" aria-label="切换黑色模式">${ICON_MOON}</button>
+            </div>
+            <button id="eval-minimize-btn" class="ae-mini-btn" type="button" title="最小化">−</button>
+          </div>
         </div>
         <div class="ae-body">
           <div id="eval-status" class="ae-status">等待开始...</div>
@@ -1539,7 +1564,7 @@
             </div>
             <div class="ae-field">
               <div class="ae-row">
-                <span style="color:#6b7280;">API Key（留空则主观题保持留空）</span>
+                <span class="ae-label-inline">API Key（留空则主观题保持留空）</span>
                 <button id="eval-key-visibility" class="ae-link-btn" type="button">显示</button>
               </div>
               <input id="eval-ai-key" class="ae-input" type="password" autocomplete="off" placeholder="sk-...（可选）" />
@@ -1577,6 +1602,8 @@
         status: $('eval-status'),
         modeHint: $('eval-mode-hint'),
         miniBtn: $('eval-minimize-btn'),
+        themeLightBtn: $('eval-theme-light'),
+        themeDarkBtn: $('eval-theme-dark'),
         toggleBtn: $('eval-settings-toggle'),
         aiEnabled: $('eval-ai-enabled'),
         provider: $('eval-ai-provider'),
@@ -1618,6 +1645,14 @@
     function bindEvents(doc, card, ui, cfg, ctl) {
       bindDrag(doc, card, ui.dragHandle);
 
+      ui.themeLightBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        ctl.applyTheme('light', true);
+      });
+      ui.themeDarkBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        ctl.applyTheme('dark', true);
+      });
       ui.miniBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         ui.miniBtn.textContent = card.classList.toggle('is-mini') ? '+' : '−';
@@ -1709,6 +1744,15 @@
       const card = createPanelElement(doc, cfg);
       const ui = queryRefs(doc);
 
+      const applyTheme = (theme, persist = false) => {
+        const isDark = theme === 'dark';
+        card.classList.toggle('is-dark', isDark);
+        ui.themeLightBtn.classList.toggle('is-active', !isDark);
+        ui.themeDarkBtn.classList.toggle('is-active', isDark);
+        ui.themeLightBtn.setAttribute('aria-pressed', String(!isDark));
+        ui.themeDarkBtn.setAttribute('aria-pressed', String(isDark));
+        if (persist) Settings.save({ theme: isDark ? 'dark' : 'light' });
+      };
       const showFeedback = (msg, isErr = false) => {
         ui.feedback.style.display = 'block';
         ui.feedback.textContent = msg;
@@ -1717,33 +1761,31 @@
       };
       const renderModeHint = (state) => {
         const detail = state === 'running' ? RunState.getDetail() : '';
-        if (detail) { ui.modeHint.textContent = detail; ui.modeHint.style.color = '#1a7f5a'; return; }
+        ui.modeHint.classList.remove('is-accent', 'is-warn');
+        if (detail) { ui.modeHint.textContent = detail; ui.modeHint.classList.add('is-accent'); return; }
         const c = Settings.load();
         if (Settings.isAIReady(c)) {
           const tShort = THINKING_LEVELS[Settings.resolveThinkingLevel(c)].shortLabel;
           ui.modeHint.textContent = `主观题：AI · ${c.model}（${tShort}）`;
-          ui.modeHint.style.color = '#1a7f5a';
+          ui.modeHint.classList.add('is-accent');
         } else if (c.useAI && !c.apiKey) {
           ui.modeHint.textContent = '主观题：未填 Key，保持留空';
-          ui.modeHint.style.color = '#9a6700';
+          ui.modeHint.classList.add('is-warn');
         } else {
           ui.modeHint.textContent = '主观题：默认留空';
-          ui.modeHint.style.color = '#6b7280';
         }
       };
       const renderState = (state) => {
         const count = RunState.getCount();
         ui.startBtn.textContent = state === 'running' ? '停止评教' : '开始评教';
         ui.startBtn.classList.toggle('is-stop', state === 'running');
+        ui.status.classList.toggle('is-accent', state === 'running' || state === 'completed');
         if (state === 'running') {
           ui.status.textContent = `自动评教进行中... (已完成: ${count})`;
-          ui.status.style.color = '#1a7f5a';
         } else if (state === 'completed') {
           ui.status.textContent = `评教已完成！共 ${count} 门。`;
-          ui.status.style.color = '#1a7f5a';
         } else {
           ui.status.textContent = '等待开始...';
-          ui.status.style.color = '#4b5563';
         }
         renderModeHint(state);
       };
@@ -1766,8 +1808,9 @@
       ui.model.value = cfg.model;
       ui.thinking.value = cfg.thinkingLevel;
       ui.baseUrl.value = cfg.baseUrl;
+      applyTheme(cfg.theme, false);
 
-      bindEvents(doc, card, ui, cfg, { showFeedback, renderState, saveForm });
+      bindEvents(doc, card, ui, cfg, { applyTheme, showFeedback, renderState, saveForm });
       startWatchdog(renderState);
       renderState(RunState.get());
     }
