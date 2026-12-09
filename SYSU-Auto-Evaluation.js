@@ -3,7 +3,7 @@
 // @name:en            SYSU Auto Evaluation
 // @name:zh            中大自动评教
 // @namespace          https://github.com/luozhj53/sysu-auto-evaluation
-// @version            1.3.0
+// @version            1.3.1
 // @description        中山大学评教系统学生自动评教脚本（支持预设好评轮换、多教师独立生成与可选大模型生成独特简短评语）
 // @description:en     Automatic Script for Student Evaluation from Academic Affairs System of Sun Yat-sen University (Supports preset praise rotation, multi-teacher handling, and optional LLM comments)
 // @description:zh     中山大学评教系统学生自动评教脚本（支持预设好评轮换、多教师独立生成与可选大模型生成独特简短评语）
@@ -134,6 +134,14 @@
       [out[i], out[j]] = [out[j], out[i]];
     }
     return out;
+  }
+
+  function escapeHtml(text) {
+    return String(text || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
   }
 
   function fitMaxLength(text, maxLen) {
@@ -307,6 +315,105 @@
       el.dispatchEvent(new Event('input', { bubbles: true }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
       if (triggerBlur) el.dispatchEvent(new Event('blur', { bubbles: true }));
+    },
+
+    findTinyMceEditor(target) {
+      const win = this.win();
+      const ta = target.textarea;
+      const id = (ta && ta.id) || (target.iframe?.id?.endsWith('_ifr') ? target.iframe.id.slice(0, -4) : '');
+
+      const tmce = win.tinymce || win.tinyMCE;
+      if (tmce) {
+        if (id && typeof tmce.get === 'function') {
+          const ed = tmce.get(id);
+          if (ed && typeof ed.setContent === 'function') return ed;
+        }
+        if (Array.isArray(tmce.editors)) {
+          const ed = tmce.editors.find(e => e && (e.id === id || (ta && e.targetElm === ta) || (target.iframe && e.iframeElement === target.iframe)));
+          if (ed && typeof ed.setContent === 'function') return ed;
+        }
+      }
+
+      const matchVueEditor = (vm, depth = 0) => {
+        if (!vm || depth > 2) return null;
+        const ed = vm.editor || vm.tinymceEditor || vm._editor;
+        if (ed && typeof ed.setContent === 'function' && (!id || ed.id === id || (ta && ed.targetElm === ta))) return ed;
+        if (Array.isArray(vm.$children)) {
+          for (const ch of vm.$children) {
+            const found = matchVueEditor(ch, depth + 1);
+            if (found) return found;
+          }
+        }
+        return null;
+      };
+
+      let cur = target.toxEl || target.anchorEl || ta;
+      for (let i = 0; i < 4 && cur; i++) {
+        const found = matchVueEditor(cur.__vue__);
+        if (found) return found;
+        cur = cur.parentElement;
+      }
+      return null;
+    },
+
+    getEditorText(target) {
+      if (target.type !== 'tinymce') return String(target.textarea?.value || '').trim();
+      const clean = (s) => String(s || '').replace(/[\u00a0\u200b\ufeff]/g, ' ').trim();
+      const body = target.iframe?.contentDocument?.body || null;
+      const ph = clean(body?.getAttribute?.('data-mce-placeholder') || target.textarea?.getAttribute?.('placeholder') || '');
+
+      let txt = '';
+      const ed = this.findTinyMceEditor(target);
+      if (ed) {
+        try { txt = clean(ed.getContent({ format: 'text' }) || ed.getBody()?.innerText || ''); }
+        catch (e) { /* fallback to iframe */ }
+      }
+      if (!txt && body) txt = clean(body.innerText || body.textContent || '');
+      if (!txt && target.textarea?.value) txt = clean(target.textarea.value.replace(/<[^>]+>/g, ''));
+      return (ph && txt === ph) ? '' : txt;
+    },
+
+    setEditorValue(target, value) {
+      if (target.type !== 'tinymce') {
+        this.setFieldValue(target.textarea, value, true);
+        return;
+      }
+      const html = `<p>${escapeHtml(value)}</p>`;
+      const ed = this.findTinyMceEditor(target);
+      if (ed) {
+        try {
+          ed.setContent(html);
+          if (typeof ed.setDirty === 'function') ed.setDirty(true);
+          if (typeof ed.save === 'function') ed.save();
+          // 触发 @tinymce/tinymce-vue 默认 modelEvents ('change keyup undo redo') 及常见事件以同步 v-model 与字数统计
+          ['input', 'change', 'keyup', 'blur'].forEach(evt => {
+            try { ed.fire(evt); } catch (e) { /* ignore */ }
+          });
+          if (typeof ed.nodeChanged === 'function') ed.nodeChanged();
+          return;
+        } catch (e) {
+          console.warn('[AutoEval] TinyMCE API 赋值异常，降级至 iframe DOM 写入:', e);
+        }
+      }
+
+      const ifrDoc = target.iframe?.contentDocument;
+      const ifrWin = target.iframe?.contentWindow || this.win();
+      if (ifrDoc?.body) {
+        try {
+          ifrDoc.body.focus();
+          ifrDoc.body.innerHTML = html;
+          const InputEvt = ifrWin.InputEvent || ifrWin.Event;
+          const KeyEvt = ifrWin.KeyboardEvent || ifrWin.Event;
+          const FocusEvt = ifrWin.FocusEvent || ifrWin.Event;
+          ifrDoc.body.dispatchEvent(new InputEvt('input', { bubbles: true }));
+          ifrDoc.body.dispatchEvent(new KeyEvt('keyup', { bubbles: true, key: ' ' }));
+          ifrDoc.body.dispatchEvent(new ifrWin.Event('change', { bubbles: true }));
+          ifrDoc.body.dispatchEvent(new FocusEvt('blur', { bubbles: true }));
+        } catch (e) {
+          console.warn('[AutoEval] TinyMCE iframe DOM 写入失败:', e);
+        }
+      }
+      if (target.textarea) this.setFieldValue(target.textarea, value, true);
     },
 
     findClickable(doc, exactTexts, selector = 'button, a, .ivu-btn') {
@@ -852,63 +959,147 @@
       return { courseName, teacherName, teacherFromDom };
     }
 
-    const countVisibleTextareas = (el) => (el ? Array.from(el.querySelectorAll('textarea')).filter(t => DOM.isVisible(t)).length : 0);
+    function isTinyMceVisible(tox, doc) {
+      if (!tox || tox.isConnected === false) return false;
+      const ifr = tox.querySelector('iframe.tox-edit-area__iframe')
+        || (tox.previousElementSibling?.id ? doc.getElementById(`${tox.previousElementSibling.id}_ifr`) : null);
+      return DOM.isVisible(ifr || tox.querySelector('.tox-editor-container') || tox);
+    }
 
-    function findLocalBlockAndHeaders(ta, doc) {
+    function resolveTinyMcePair(tox, doc) {
+      const ifr = tox.querySelector('iframe.tox-edit-area__iframe')
+        || (tox.previousElementSibling?.id ? doc.getElementById(`${tox.previousElementSibling.id}_ifr`) : null);
+      const ta = (ifr?.id?.endsWith('_ifr') ? doc.getElementById(ifr.id.slice(0, -4)) : null)
+        || (tox.previousElementSibling?.tagName === 'TEXTAREA' ? tox.previousElementSibling : null)
+        || tox.closest('.dft-option-editor')?.querySelector('textarea')
+        || null;
+      return { ifr, ta };
+    }
+
+    function countVisibleEditors(el, doc) {
+      if (!el) return 0;
+      const owned = new Set();
+      let count = 0;
+      el.querySelectorAll('.tox-tinymce').forEach(tox => {
+        const { ta } = resolveTinyMcePair(tox, doc);
+        if (ta) owned.add(ta);
+        if (isTinyMceVisible(tox, doc)) count++;
+      });
+      el.querySelectorAll('textarea').forEach(ta => {
+        if (!owned.has(ta) && DOM.isVisible(ta)) count++;
+      });
+      return count;
+    }
+
+    function discoverEditors(doc) {
+      const targets = [];
+      const owned = new Set();
+
+      doc.querySelectorAll('.tox-tinymce').forEach(tox => {
+        const { ifr, ta } = resolveTinyMcePair(tox, doc);
+        if (ta) owned.add(ta);
+        if (!isTinyMceVisible(tox, doc)) return;
+        targets.push({
+          type: 'tinymce',
+          anchorEl: tox.closest('.dft-option-editor') || tox,
+          textarea: ta,
+          toxEl: tox,
+          iframe: ifr,
+        });
+      });
+
+      doc.querySelectorAll('textarea').forEach(ta => {
+        if (owned.has(ta) || !DOM.isVisible(ta)) return;
+        targets.push({ type: 'textarea', anchorEl: ta, textarea: ta, toxEl: null, iframe: null });
+      });
+
+      targets.sort((a, b) => {
+        if (a.anchorEl === b.anchorEl) return 0;
+        const pos = a.anchorEl.compareDocumentPosition(b.anchorEl);
+        return (pos & 4) ? -1 : ((pos & 2) ? 1 : 0);
+      });
+      return targets;
+    }
+
+    function findLocalBlockAndHeaders(target, doc, prompts) {
+      const anchor = target.anchorEl;
       const sections = [];
       let localTeacher = '';
-      let localBlock = ta;
-      let cur = ta.parentElement;
+      let localBlock = anchor;
+      let node = anchor;
 
-      for (let d = 0; d < 7 && cur && cur !== doc.body; d++) {
-        if (countVisibleTextareas(cur) > 1) break;
-        localBlock = cur;
-
-        for (const h of cur.querySelectorAll('.ivu-card-head, .ivu-collapse-header, legend, caption, h1, h2, h3, h4, h5, .section-title, .teacher-title, .teacher-name, .eval-title, .title')) {
-          if (!DOM.isVisible(h) || h.contains(ta)) continue;
-          const t = (h.textContent || '').replace(/\s+/g, ' ').trim();
-          if (t && t.length <= 100 && !sections.includes(t)) sections.push(t);
+      for (let d = 0; d < 7 && node && node !== doc.body; d++) {
+        // 逐层检查当前节点前置兄弟，精准命中 .dft-ms-option 上方的“6、我对该课程的希望和建议”等独立标题节点
+        let sib = node.previousElementSibling;
+        for (let k = 0; k < 3 && sib; k++) {
+          if (countVisibleEditors(sib, doc) > 0) break;
+          if (DOM.isVisible(sib) && !sib.closest('.tox-tinymce') && !sib.querySelector('.ivu-radio-group, .ivu-slider, input, select, table')) {
+            const st = (sib.textContent || '').replace(/\s+/g, ' ').trim();
+            if (st && st.length <= 120) {
+              if (!prompts.length) prompts.push(st);
+              else if (!sections.includes(st)) sections.push(st);
+              const parsed = TeacherGuard.extractFromText(st);
+              if (parsed && !localTeacher) localTeacher = parsed;
+            }
+          }
+          sib = sib.previousElementSibling;
         }
 
-        if (cur.tagName === 'TR') {
-          const wrap = cur.closest('.ivu-table') || cur.closest('table');
+        const parent = node.parentElement;
+        if (!parent || parent === doc.body || countVisibleEditors(parent, doc) > 1) break;
+        localBlock = parent;
+
+        for (const h of parent.querySelectorAll('.ivu-card-head, .ivu-collapse-header, legend, caption, h1, h2, h3, h4, h5, .section-title, .teacher-title, .teacher-name, .eval-title, .title, [class*="question-title"], [class*="topic-title"], [class*="ms-title"], [class*="subject-title"]')) {
+          if (!DOM.isVisible(h) || h.contains(anchor) || h.closest('.tox-tinymce')) continue;
+          const t = (h.textContent || '').replace(/\s+/g, ' ').trim();
+          if (t && t.length <= 120 && !sections.includes(t)) sections.push(t);
+        }
+
+        if (parent.tagName === 'TR') {
+          const wrap = parent.closest('.ivu-table') || parent.closest('table');
           if (wrap) {
             const ths = Array.from(wrap.querySelectorAll('th')).filter(el => DOM.isVisible(el)).map(th => th.textContent.trim());
             const colIdx = ths.findIndex(h => /教师|老师|姓名/.test(h));
-            const cell = colIdx !== -1 ? cur.children[colIdx] : null;
-            if (cell && !cell.contains(ta)) {
+            const cell = colIdx !== -1 ? parent.children[colIdx] : null;
+            if (cell && !cell.contains(anchor)) {
               const ct = (cell.textContent || '').replace(/\s+/g, ' ').trim();
               if (ct.length >= 2 && ct.length <= 16) localTeacher = ct;
             }
           }
-          if (!localTeacher) {
-            for (const cell of cur.querySelectorAll('td, th')) {
-              if (cell.contains(ta)) continue;
-              const ct = (cell.textContent || '').replace(/\s+/g, ' ').trim();
+          for (const cell of parent.querySelectorAll('td, th')) {
+            if (cell.contains(anchor) || cell.closest('.tox-tinymce')) continue;
+            const ct = (cell.textContent || '').replace(/\s+/g, ' ').trim();
+            if (!ct) continue;
+            if (!localTeacher) {
               const parsed = TeacherGuard.extractFromText(ct);
-              if (parsed) { localTeacher = parsed; break; }
-              if (ct && ct.length <= 80 && !sections.includes(ct)) sections.push(ct);
+              if (parsed) { localTeacher = parsed; continue; }
+            }
+            if (ct.length <= 100) {
+              if (!prompts.length) prompts.push(ct);
+              else if (!sections.includes(ct)) sections.push(ct);
             }
           }
         }
-        cur = cur.parentElement;
+        node = parent;
       }
 
       return { localBlock, sections, localTeacher };
     }
 
-    function scanPreviousSiblingHeaders(localBlock, prompts, sections) {
+    function scanPreviousSiblingHeaders(localBlock, doc, prompts, sections) {
       let foundTeacher = '';
       let prev = localBlock.previousElementSibling;
       for (let s = 0; s < 8 && prev; s++) {
-        if (countVisibleTextareas(prev) > 0) break;
-        if (DOM.isVisible(prev)) {
+        if (countVisibleEditors(prev, doc) > 0) break;
+        if (DOM.isVisible(prev) && !prev.closest('.tox-tinymce')) {
           const t = (prev.textContent || '').replace(/\s+/g, ' ').trim();
-          if (t && t.length <= 100) {
-            if (!prompts.length && s === 0) prompts.push(t);
+          if (t && t.length <= 120) {
+            if (!prompts.length && s === 0 && !prev.querySelector('.ivu-radio-group, .ivu-slider, input, select')) {
+              prompts.push(t);
+            }
             const parsed = TeacherGuard.extractFromText(t);
             const isHeading = /^H[1-6]$/.test(prev.tagName)
-              || /(?:title|head|header|teacher|course|section|label)/i.test(prev.className || '')
+              || /(?:title|head|header|teacher|course|section|label|subject|question|stem)/i.test(prev.className || '')
               || Boolean(parsed)
               || /(?:课程|教师|老师|希望|建议|意见|评价)/.test(t);
             if (isHeading && !sections.includes(t)) {
@@ -922,46 +1113,50 @@
       return foundTeacher;
     }
 
-    function extractTextareaMeta(ta, doc) {
+    function extractEditorMeta(target, doc) {
+      const anchor = target.anchorEl;
+      const ta = target.textarea;
       const prompts = [];
-      const direct = ta.closest('.ivu-form-item, tr, li, .question-item, .topic-item');
+      const direct = anchor.closest('.ivu-form-item, tr, li, .question-item, .topic-item, .dft-ms-item, .dft-question');
       if (direct) {
-        const lbl = direct.querySelector('.ivu-form-item-label, label, th, h3, h4, .title, .question-title, p');
-        if (lbl && !lbl.contains(ta)) {
+        const lbl = direct.querySelector('.ivu-form-item-label, label, th, h3, h4, .title, .question-title, [class*="ms-title"], p');
+        if (lbl && !lbl.contains(anchor) && !lbl.closest('.tox-tinymce') && DOM.isVisible(lbl)) {
           const t = (lbl.textContent || '').replace(/\s+/g, ' ').trim();
-          if (t) prompts.push(t);
+          if (t && t.length <= 120) prompts.push(t);
         }
       }
 
-      const { localBlock, sections, localTeacher: blockTeacher } = findLocalBlockAndHeaders(ta, doc);
-      const siblingTeacher = scanPreviousSiblingHeaders(localBlock, prompts, sections);
+      const { localBlock, sections, localTeacher: blockTeacher } = findLocalBlockAndHeaders(target, doc, prompts);
+      const siblingTeacher = scanPreviousSiblingHeaders(localBlock, doc, prompts, sections);
 
-      const aria = (ta.getAttribute('aria-label') || '').trim();
-      const ph = (ta.getAttribute('placeholder') || '').trim();
+      const aria = (ta?.getAttribute?.('aria-label') || '').trim();
+      const ph = (ta?.getAttribute?.('placeholder') || target.iframe?.contentDocument?.body?.getAttribute?.('data-mce-placeholder') || '').trim();
       if (aria) prompts.push(aria);
-      if (ph && (!/^请输入|^请填写/.test(ph) || !prompts.length)) prompts.push(ph);
+      if (ph && (!/^(?:请|在这里)(?:输入|填写)/.test(ph) || !prompts.length)) prompts.push(ph);
 
-      const questionPrompt = (prompts.find(Boolean) || '').slice(0, 100);
-      const sectionHeader = sections.filter(s => s !== questionPrompt).slice(0, 2).join(' | ').slice(0, 120);
+      const questionPrompt = (prompts.find(Boolean) || '').slice(0, 120);
+      const sectionHeader = sections.filter(s => s !== questionPrompt).slice(0, 2).join(' | ').slice(0, 140);
       const localTeacher = blockTeacher
         || siblingTeacher
-        || (localBlock !== ta ? extractAdjacentValue(localBlock, TEACHER_KEY_RE) : '')
+        || (localBlock !== anchor ? extractAdjacentValue(localBlock, TEACHER_KEY_RE) : '')
         || TeacherGuard.extractFromText(questionPrompt)
         || TeacherGuard.extractFromText(sectionHeader);
 
       return {
-        textarea: ta,
+        target,
         questionPrompt,
         sectionHeader,
         localTeacherName: localTeacher,
-        maxLength: (typeof ta.maxLength === 'number' && ta.maxLength > 0) ? ta.maxLength : 0,
+        maxLength: (ta && typeof ta.maxLength === 'number' && ta.maxLength > 0) ? ta.maxLength : 0,
         kind: 'teacher_eval',
         resolvedTeacherName: '',
       };
     }
 
-    function classifyTextareas(emptyTextareas, pageCtx, doc) {
-      const items = emptyTextareas.map(ta => extractTextareaMeta(ta, doc));
+    function classifyEditors(emptyEditors, pageCtx, doc) {
+      const items = emptyEditors.map(ed => extractEditorMeta(ed, doc));
+      const STRONG_COURSE_RE = /(?:课程(?![的]?[教老]师).{0,8}(?:希望|建议|意见|期望|改进|展望|评价)|希望[与和或]建议|意见[与和或]建议|课程意见|课程建议|课程期望|课程改进|课程评价)/;
+      const STRONG_TEACHER_RE = /(?:评价老师|评价教师|教师评价|对.{0,8}(?:老师|教师)|(?:老师|教师).{0,8}(?:评价|亮点|方面|意见|建议|印象|优点)|任课教师|授课教师|师德)/;
 
       items.forEach(item => {
         const prompt = item.questionPrompt;
@@ -970,12 +1165,15 @@
         let cScore = 0;
         let tScore = 0;
 
-        if (/(?:课程.{0,6}(?:希望|建议|意见|期望|改进|展望)|希望与建议|希望和建议|课程意见|课程建议|课程期望|课程改进)/.test(prompt)) cScore += 5;
-        if (/课程/.test(combined) && /(?:希望|建议|意见|期望|改进|展望)/.test(prompt)) cScore += 3;
-        if (/(?:课程总体|课程整体|课程评价|对课程)/.test(section) && /(?:希望|建议|意见|期望|感想|看法)/.test(prompt)) cScore += 3;
-        if (/(?:希望|建议|意见|期望)/.test(prompt) && !/(?:老师|教师|教授|讲师|授课|教学|讲课)/.test(combined)) cScore += 1;
+        if (STRONG_COURSE_RE.test(prompt)) cScore += 5;
+        else if (STRONG_COURSE_RE.test(section)) cScore += 4;
 
-        if (/(?:评价老师|评价教师|教师评价|对.{0,8}(?:老师|教师)|(?:老师|教师).{0,8}(?:评价|亮点|方面|意见|建议|印象|优点)|任课教师|授课教师|师德)/.test(prompt)) tScore += 5;
+        if (/课程/.test(combined) && /(?:希望|建议|意见|期望|改进|展望|评价|感想|看法)/.test(combined)) cScore += 3;
+        if (/(?:希望|建议|意见|期望)/.test(combined) && !/(?:老师|教师|教授|讲师|授课|讲课)/.test(combined)) cScore += 1;
+
+        if (STRONG_TEACHER_RE.test(prompt)) tScore += 5;
+        else if (STRONG_TEACHER_RE.test(section) && !STRONG_COURSE_RE.test(prompt)) tScore += 4;
+
         if (/(?:老师|教师|教授|副教授|讲师|授课|讲课)/.test(combined) || Boolean(item.localTeacherName)) tScore += 3;
 
         item.courseScore = cScore;
@@ -1016,7 +1214,7 @@
           recent,
           item.maxLength
         );
-        DOM.setFieldValue(item.textarea, text, true);
+        DOM.setEditorValue(item.target, text);
         usedInPage.add(text);
         recent.push(text);
         RunState.pushRecentComment(text);
@@ -1066,7 +1264,7 @@
         return false;
       }
 
-      DOM.setFieldValue(item.textarea, comment, true);
+      DOM.setEditorValue(item.target, comment);
       if (item.resolvedTeacherName) RunState.pushSeenTeacher(item.resolvedTeacherName);
       usedInPage.add(comment);
       recent.push(comment);
@@ -1074,9 +1272,21 @@
       return true;
     }
 
+    async function waitTinyMceReady(doc) {
+      if (!doc.querySelector('.tox-tinymce')) return;
+      for (let i = 0; i < 5; i++) {
+        const throbberBusy = Array.from(doc.querySelectorAll('.tox-throbber')).some(el => DOM.isVisible(el));
+        const iframes = Array.from(doc.querySelectorAll('.tox-tinymce iframe.tox-edit-area__iframe')).filter(el => DOM.isVisible(el));
+        const bodyReady = !iframes.length || iframes.every(ifr => Boolean(ifr.contentDocument?.body));
+        if (!throbberBusy && bodyReady) return;
+        await sleep(200);
+      }
+    }
+
     async function fillTextareas(doc) {
-      const emptyTextareas = Array.from(doc.querySelectorAll('textarea')).filter(t => DOM.isVisible(t) && !t.value.trim());
-      if (!emptyTextareas.length) return 0;
+      await waitTinyMceReady(doc);
+      const emptyEditors = discoverEditors(doc).filter(ed => !DOM.getEditorText(ed));
+      if (!emptyEditors.length) return 0;
 
       const cfg = Settings.load();
       const aiEnabled = Settings.isAIReady(cfg);
@@ -1091,19 +1301,28 @@
       const pageCtx = extractPageContext(doc);
       const recent = RunState.getRecentComments();
       const usedInPage = new Set();
-      const items = classifyTextareas(emptyTextareas, pageCtx, doc);
+      const items = classifyEditors(emptyEditors, pageCtx, doc);
+      console.log('[AutoEval] 识别到空白主观题:', items.map(it => `${it.target.type}:${it.kind}(${it.questionPrompt.slice(0, 24)})`).join(' | '));
+
       const focusOrder = shuffle(TEACHER_FOCUS_HINTS);
       const teacherTotal = items.filter(it => it.kind === 'teacher_eval').length;
       let teacherIdx = 0;
       let filledCount = 0;
+      let aiCallCount = 0;
 
       for (const item of items) {
         if (!RunState.isRunning()) break;
         if (item.kind === 'course_suggestion') {
-          if (aiEnabled && await fillCourseSuggestion(item, cfg, pageCtx, recent, usedInPage)) filledCount++;
+          if (aiEnabled) {
+            if (aiCallCount > 0) await sleep(350);
+            aiCallCount++;
+            if (await fillCourseSuggestion(item, cfg, pageCtx, recent, usedInPage)) filledCount++;
+          }
           continue;
         }
         teacherIdx++;
+        if (aiEnabled && aiCallCount > 0) await sleep(350);
+        if (aiEnabled) aiCallCount++;
         const step = { index: teacherIdx, total: teacherTotal, focusHint: focusOrder[(teacherIdx - 1) % focusOrder.length] };
         if (await fillTeacherEval(item, step, cfg, aiEnabled, presetsEnabled, pageCtx, recent, usedInPage)) filledCount++;
       }
@@ -1123,7 +1342,7 @@
     let backAttempts = 0;
 
     function detectPage(doc) {
-      if (Array.from(doc.querySelectorAll('.ivu-slider, .ivu-radio-group')).some(el => DOM.isVisible(el))) {
+      if (Array.from(doc.querySelectorAll('.ivu-slider, .ivu-radio-group, .dft-option-editor .tox-edit-area__iframe')).some(el => DOM.isVisible(el))) {
         return 'answer';
       }
       const headers = Array.from(doc.querySelectorAll('th')).filter(el => DOM.isVisible(el)).map(th => th.textContent.trim());
@@ -1414,7 +1633,7 @@
               </div>
               <div id="eval-presets-box">
                 <textarea id="eval-presets-input" class="ae-textarea" rows="3"></textarea>
-                <div class="ae-caption">每行一条；关闭此项且未启用 AI 时，全部简答题留空；开启 AI 时关闭此项则异常不填预设。</div>
+                <div class="ae-caption">每行一条（仅用于教师评价；“对课程的希望和建议”在启用 AI 时生成正面寄语，未开 AI 保持留空）；两项全关则全部简答题留空。</div>
               </div>
             </div>
             <div class="ae-actions">
