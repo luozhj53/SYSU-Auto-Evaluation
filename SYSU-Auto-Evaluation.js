@@ -3,7 +3,7 @@
 // @name:en            SYSU Auto Evaluation
 // @name:zh            中大自动评教
 // @namespace          https://github.com/luozhj53/sysu-auto-evaluation
-// @version            1.4.1
+// @version            1.4.2
 // @description        中山大学评教系统学生自动评教脚本（客观题默认全好评、主观题默认留空，可选配置 API Key 由大模型生成教师评价与课程建议）
 // @description:en     Automatic Script for Student Evaluation from Academic Affairs System of Sun Yat-sen University (Optional API Key for LLM teacher comments and course suggestions)
 // @description:zh     中山大学评教系统学生自动评教脚本（客观题默认全好评、主观题默认留空，可选配置 API Key 由大模型生成教师评价与课程建议）
@@ -404,8 +404,9 @@
     const TITLES_RE = /(?:副教授|研究员|老师|教授|讲师|助教|博士|先生|女士)$/;
     const GENERIC_PREFIX_RE = /^(?:任课|授课|主讲|指导|实验|代课|被评|该|该位|这位|哪位|各位|每位|所有|其他|本课|本课程|课程|教学|评价|针对|以上|以下|这些|好|优秀|尊敬|感谢|喜欢|欣赏|外籍|男|女|新|老)$/;
     const COMPOUND_RE = /^(欧阳|司马|上官|诸葛|东方|皇甫|尉迟|公孙|慕容|长孙|宇文|司徒|司空|令狐|轩辕|夏侯|端木|南宫|太史|申屠|闻人|澹台|公冶|宗政|濮阳|淳于|单于|仲孙|公羊|万俟|赫连|鲜于|闾丘|百里|呼延|西门|东郭|南门|羊舌|微生|梁丘|左丘|东门|第五)$/;
-    // 剔除极易作介词/动词直接接在“老师”前的字（如“和/向/从/连/爱”等），避免误伤正常语句
-    const SINGLE_SURNAMES = new Set('赵钱孙李周吴郑王冯陈褚卫蒋沈韩杨朱秦尤许何吕施张孔曹严华金魏陶姜戚谢邹喻柏水窦章云苏潘葛奚范彭郎鲁韦昌马苗凤花方俞任袁柳酆鲍史唐费廉岑薛雷贺倪汤滕殷罗毕郝邬安常乐于时傅皮卞齐康伍余元卜顾孟平黄穆萧尹姚邵湛汪祁毛禹狄米贝明臧计伏成戴谈宋茅庞熊纪舒屈项祝董梁杜阮蓝闵席季麻强贾路娄危江童颜郭梅盛林刁钟徐邱骆高夏蔡田樊胡凌霍虞万支柯昝管卢莫经房裘缪干解应宗丁宣贲邓郁单杭洪包诸左石崔吉钮龚程嵇邢滑裴陆荣翁荀羊惠甄曲家封芮羿储靳汲邴糜松井段富巫乌焦巴弓牧隗山谷车侯宓蓬全郗班仰秋仲伊宫宁仇栾暴甘钭厉戎祖武符刘景詹束龙叶幸司韶郜黎蓟薄印宿白怀蒲邰鄂索咸籍赖卓蔺屠蒙池乔阴胥能苍双闻党翟谭贡劳逄姬申扶堵冉宰郦雍璩桑桂濮牛寿通边扈燕冀郏浦尚农温别庄晏柴瞿阎充慕茹习宦艾鱼容古易慎戈廖庾终暨居衡步都耿满弘匡国文寇广禄阙东欧殳沃利蔚越夔隆师巩厍聂晁勾敖融冷辛阚那简饶空曾毋沙乜鞠须丰巢关蒯相查后荆红游竺权逯盖益桓'.split(''));
+    // 剔除极易作介词/动词直接接在“老师”前的字（如“和/向/从/连/爱”等），避免误伤正常语句；补充常见简写及粤桂姓氏
+    const SINGLE_SURNAMES = new Set('赵钱孙李周吴郑王冯陈褚卫蒋沈韩杨朱秦尤许何吕施张孔曹严华金魏陶姜戚谢邹喻柏水窦章云苏潘葛奚范彭郎鲁韦昌马苗凤花方俞任袁柳酆鲍史唐费廉岑薛雷贺倪汤滕殷罗毕郝邬安常乐于时傅付皮卞齐康伍余元卜顾孟平黄穆萧肖尹姚邵湛汪祁毛禹狄米贝明臧计伏成戴谈宋茅庞熊纪舒屈项祝董梁杜阮蓝闵席季麻强贾路娄危江童颜郭梅盛林刁钟徐邱骆高夏蔡田樊胡凌霍虞万支柯昝管卢莫经房裘缪干解应宗丁宣贲邓郁单杭洪包诸左石崔吉钮龚程嵇邢滑裴陆荣翁荀羊惠甄曲家封芮羿储靳汲邴糜松井段富巫乌焦巴弓牧隗山谷车侯宓蓬全郗班仰秋仲伊宫宁仇栾暴甘钭厉戎祖武符刘景詹束龙叶幸司韶郜黎蓟薄印宿白怀蒲邰鄂索咸籍赖卓蔺屠蒙池乔阴胥能苍双闻党翟谭贡劳逄姬申扶堵冉宰郦雍璩桑桂濮牛寿通边扈燕冀郏浦尚农温别庄晏柴瞿阎闫充慕茹习宦艾鱼容古易慎戈廖庾终暨居衡步都耿满弘匡国文寇广禄阙东欧殳沃利蔚越夔隆师巩厍聂晁勾敖融冷辛阚那简饶空曾毋沙乜鞠须丰巢关蒯相查后荆红游竺权逯盖益桓冼覃麦邝涂招区'.split(''));
+    const NON_NAME_RE = /(?:评价|建议|希望|意见|期望|改进|课程|得分|分数|简答|问答|填空|单选|多选|判断|输入|填写|内容|提交|取消|说明|其他|备注|总体|整体|教学|老师|教师|教授|讲师|助教|学生|班级|学院|院系|专业|题目|问题|必填|选填|字数|清空|确定|返回|任务|列表|首页|全部|信息|详情|成绩|考核|作业|实验|实践|理论|课堂|互动|收获|满意|同意|一般|良好|优秀|是否|暂无|无意见|无建议)/;
     const LEAD_SURNAME_RE = /(^|[，,。；;！!？?\s、对向给]|感谢|谢谢|喜欢|欣赏|点赞|夸夸|推荐)([\u4e00-\u9fa5]{1,2})(副教授|研究员|老师|教授|讲师|助教)/g;
 
     const escapeRe = (s) => String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -444,6 +445,42 @@
         }
       }
       return '';
+    }
+
+    function matchKnownName(text, knownNames) {
+      const s = String(text || '').replace(/\s+/g, ' ').trim();
+      if (!s || !Array.isArray(knownNames) || !knownNames.length) return '';
+      const sorted = knownNames.map(n => String(n || '').trim()).filter(n => n.length >= 2).sort((a, b) => b.length - a.length);
+      for (const name of sorted) {
+        if (s.includes(name)) return name;
+        const info = parseIdentity(name);
+        if (info && info.core.length >= 2 && s.includes(info.core)) return name;
+      }
+      return '';
+    }
+
+    function extractStandaloneName(text) {
+      let s = String(text || '').replace(/\s+/g, ' ').trim();
+      if (!s || s.length > 32) return '';
+      s = s.replace(/^(?:[(（]?\d+[)）]?[、.．:：\s]+)+/, '')
+        .replace(/[(（][^()（）]{1,18}[)）]\s*$/, '')
+        .replace(/[：:]\s*$/, '')
+        .trim();
+      if (!s || NON_NAME_RE.test(s)) return '';
+      if (/^[\u4e00-\u9fa5]{2,4}$/.test(s)) {
+        return (COMPOUND_RE.test(s.slice(0, 2)) || SINGLE_SURNAMES.has(s.slice(0, 1))) ? s : '';
+      }
+      if (/^[\u4e00-\u9fa5]{2,8}[·•.][\u4e00-\u9fa5]{2,8}$/.test(s)) return s;
+      if (/^[A-Z][a-z]+(?:\s+[A-Z][a-z.'-]+){1,2}$/.test(s) && !/^(?:Submit|Input|Comment|Note|Teacher|Course|Question|Answer)\b/i.test(s)) {
+        return s;
+      }
+      return '';
+    }
+
+    function isSameTeacher(a, b) {
+      const ia = parseIdentity(a);
+      const ib = parseIdentity(b);
+      return Boolean(ia && ib && (ia.core === ib.core || ia.raw === ib.raw));
     }
 
     function splitNames(raw) {
@@ -493,7 +530,7 @@
       });
     }
 
-    return { parseIdentity, extractFromText, splitNames, anonymizeHistory, enforceConsistency };
+    return { parseIdentity, extractFromText, matchKnownName, extractStandaloneName, isSameTeacher, splitNames, anonymizeHistory, enforceConsistency };
   })();
 
   /* ========================================================================
@@ -866,6 +903,7 @@
       try {
         for (const el of doc.querySelectorAll('h1, h2, h3, h4, .ivu-card-head, .ivu-form-item, p, span, td, th, li, div')) {
           if (!DOM.isVisible(el) || el.children.length > 4) continue;
+          if (el.querySelector('textarea, input, select, .ivu-radio-group, .ivu-slider, .tox-tinymce')) continue;
           const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
           if (!text || text.length > 120) continue;
 
@@ -1076,12 +1114,62 @@
       return foundTeacher;
     }
 
-    function extractEditorMeta(target, doc) {
+    function resolveLocalTeacher(texts, knownTeachers) {
+      for (const t of texts) {
+        const labeled = TeacherGuard.extractFromText(t);
+        if (labeled) return labeled;
+      }
+      if (knownTeachers.length) {
+        for (const t of texts) {
+          const matched = TeacherGuard.matchKnownName(t, knownTeachers);
+          if (matched) return matched;
+        }
+      }
+      for (const t of texts) {
+        const bare = TeacherGuard.extractStandaloneName(t);
+        if (bare) return bare;
+      }
+      return '';
+    }
+
+    function extractGroupHeading(localBlock, doc) {
+      const META_HEADER_RE = /^(?:课程名称|课程名|评价课程|任课教师|教师姓名|学年学期|被评对象)[：:]/;
+      const isQuestionStem = (t) => Boolean(
+        t && t.length <= 120
+        && !META_HEADER_RE.test(t)
+        && !TeacherGuard.extractStandaloneName(t)
+        && /(?:课程|教师|老师|希望|建议|意见|评价|简答|^\d+[、.．)])/.test(t)
+      );
+
+      let cur = localBlock?.parentElement;
+      for (let d = 0; d < 3 && cur && cur !== doc.body; d++) {
+        // 先找当前题组容器自身的标题子节点（如平铺结构中的 .q-title），再向外回溯前置兄弟，避免误抓外部页头
+        for (const lbl of cur.querySelectorAll(':scope > .ivu-form-item-label, :scope > label, :scope > h2, :scope > h3, :scope > h4, :scope > [class*="title"], :scope > div:first-child, :scope > p:first-child')) {
+          if (!DOM.isVisible(lbl) || lbl.contains(localBlock) || lbl.closest('.tox-tinymce') || countVisibleEditors(lbl, doc) > 0) continue;
+          if (lbl.querySelector('.ivu-radio-group, .ivu-slider, input, select, table')) continue;
+          const t = (lbl.textContent || '').replace(/\s+/g, ' ').trim();
+          if (isQuestionStem(t)) return t;
+        }
+        let sib = cur.previousElementSibling;
+        for (let k = 0; k < 2 && sib; k++) {
+          if (countVisibleEditors(sib, doc) > 0) break;
+          if (DOM.isVisible(sib) && !sib.closest('.tox-tinymce') && !sib.querySelector('.ivu-radio-group, .ivu-slider, input, select, table')) {
+            const st = (sib.textContent || '').replace(/\s+/g, ' ').trim();
+            if (isQuestionStem(st)) return st;
+          }
+          sib = sib.previousElementSibling;
+        }
+        cur = cur.parentElement;
+      }
+      return '';
+    }
+
+    function extractEditorMeta(target, doc, knownTeachers) {
       const anchor = target.anchorEl;
       const ta = target.textarea;
       const prompts = [];
       const direct = anchor.closest('.ivu-form-item, tr, li, .question-item, .topic-item, .dft-ms-item, .dft-question');
-      if (direct) {
+      if (direct && countVisibleEditors(direct, doc) <= 1) {
         const lbl = direct.querySelector('.ivu-form-item-label, label, th, h3, h4, .title, .question-title, [class*="ms-title"], p');
         if (lbl && !lbl.contains(anchor) && !lbl.closest('.tox-tinymce') && DOM.isVisible(lbl)) {
           const t = (lbl.textContent || '').replace(/\s+/g, ' ').trim();
@@ -1097,13 +1185,30 @@
       if (aria) prompts.push(aria);
       if (ph && (!/^(?:请|在这里)(?:输入|填写)/.test(ph) || !prompts.length)) prompts.push(ph);
 
-      const questionPrompt = (prompts.find(Boolean) || '').slice(0, 120);
-      const sectionHeader = sections.filter(s => s !== questionPrompt).slice(0, 2).join(' | ').slice(0, 140);
+      // 优先从当前编辑框自身的局部文案识别教师名（支持“杜善重”等无前后缀纯姓名，彻底不受外部列表顺序干扰）
+      const localTexts = [];
+      for (const t of prompts.concat(sections)) {
+        if (t && !localTexts.includes(t)) localTexts.push(t);
+      }
       const localTeacher = blockTeacher
         || siblingTeacher
         || (localBlock !== anchor ? extractAdjacentValue(localBlock, TEACHER_KEY_RE) : '')
-        || TeacherGuard.extractFromText(questionPrompt)
-        || TeacherGuard.extractFromText(sectionHeader);
+        || resolveLocalTeacher(localTexts, knownTeachers);
+
+      let questionPrompt = (prompts.find(Boolean) || '').slice(0, 120);
+      const sectionList = sections.slice();
+      // 若直接题干为空、仅为通用占位符或仅为教师纯姓名（如“杜善重”），补抓共享父题干（如“6、我对任课教师的希望或建议：（简答题）”）
+      const promptIsBareName = Boolean(questionPrompt && localTeacher && TeacherGuard.isSameTeacher(questionPrompt, localTeacher));
+      const promptIsGeneric = Boolean(questionPrompt && /^(?:请|在这里)(?:输入|填写)/.test(questionPrompt));
+      if (!questionPrompt || promptIsBareName || promptIsGeneric) {
+        const nonNameSection = sectionList.find(s => !TeacherGuard.isSameTeacher(s, localTeacher) && !TeacherGuard.extractStandaloneName(s));
+        const groupHeading = nonNameSection || extractGroupHeading(localBlock, doc);
+        if (groupHeading) {
+          questionPrompt = groupHeading.slice(0, 120);
+          if (!sectionList.includes(groupHeading)) sectionList.unshift(groupHeading);
+        }
+      }
+      const sectionHeader = sectionList.filter(s => s !== questionPrompt).slice(0, 2).join(' | ').slice(0, 140);
 
       return {
         target,
@@ -1117,27 +1222,30 @@
     }
 
     function classifyEditors(emptyEditors, pageCtx, doc) {
-      const items = emptyEditors.map(ed => extractEditorMeta(ed, doc));
-      const STRONG_COURSE_RE = /(?:课程(?![的]?[教老]师).{0,8}(?:希望|建议|意见|期望|改进|展望|评价)|希望[与和或]建议|意见[与和或]建议|课程意见|课程建议|课程期望|课程改进|课程评价)/;
+      const knownTeachers = TeacherGuard.splitNames(pageCtx.teacherName);
+      const items = emptyEditors.map(ed => extractEditorMeta(ed, doc, knownTeachers));
+      const STRONG_COURSE_RE = /(?:课程(?![的]?[教老]师).{0,8}(?:希望|建议|意见|期望|改进|展望|评价)|课程意见|课程建议|课程期望|课程改进|课程评价)/;
       const STRONG_TEACHER_RE = /(?:评价老师|评价教师|教师评价|对.{0,8}(?:老师|教师)|(?:老师|教师).{0,8}(?:评价|亮点|方面|意见|建议|印象|优点)|任课教师|授课教师|师德)/;
 
       items.forEach(item => {
         const prompt = item.questionPrompt;
         const section = item.sectionHeader;
         const combined = `${prompt} ${section}`.trim();
+        const mentionsTeacher = /(?:老师|教师|教授|副教授|讲师|授课|讲课)/.test(combined);
         let cScore = 0;
         let tScore = 0;
 
         if (STRONG_COURSE_RE.test(prompt)) cScore += 5;
         else if (STRONG_COURSE_RE.test(section)) cScore += 4;
+        if (/(?:希望[与和或]建议|意见[与和或]建议)/.test(combined) && !mentionsTeacher) cScore += 5;
 
         if (/课程/.test(combined) && /(?:希望|建议|意见|期望|改进|展望|评价|感想|看法)/.test(combined)) cScore += 3;
-        if (/(?:希望|建议|意见|期望)/.test(combined) && !/(?:老师|教师|教授|讲师|授课|讲课)/.test(combined)) cScore += 1;
+        if (/(?:希望|建议|意见|期望)/.test(combined) && !mentionsTeacher) cScore += 1;
 
         if (STRONG_TEACHER_RE.test(prompt)) tScore += 5;
         else if (STRONG_TEACHER_RE.test(section) && !STRONG_COURSE_RE.test(prompt)) tScore += 4;
 
-        if (/(?:老师|教师|教授|副教授|讲师|授课|讲课)/.test(combined) || Boolean(item.localTeacherName)) tScore += 3;
+        if (mentionsTeacher || Boolean(item.localTeacherName)) tScore += 3;
 
         item.courseScore = cScore;
         item.teacherScore = tScore;
@@ -1153,16 +1261,25 @@
         best.kind = 'course_suggestion';
       }
 
-      // 为各“评价老师”填空绑定准确教师名（优先局部 DOM，多老师防张冠李戴）
+      // 为各“评价老师”填空绑定准确教师名：严格以局部 DOM 为准，严禁多教师场景按外部列表顺序盲配
       const teacherItems = items.filter(it => it.kind === 'teacher_eval');
       const hasLocal = teacherItems.some(it => Boolean(it.localTeacherName));
-      const pageTeachers = (pageCtx.teacherFromDom || !hasLocal) ? TeacherGuard.splitNames(pageCtx.teacherName) : [];
+      const pageTeachers = (pageCtx.teacherFromDom || !hasLocal) ? knownTeachers : [];
 
-      teacherItems.forEach((item, idx) => {
+      teacherItems.forEach(item => {
         if (item.localTeacherName) item.resolvedTeacherName = item.localTeacherName;
-        else if (teacherItems.length === 1 && pageTeachers.length === 1) item.resolvedTeacherName = pageTeachers[0];
-        else if (teacherItems.length > 1 && pageTeachers.length === teacherItems.length) item.resolvedTeacherName = pageTeachers[idx];
       });
+
+      const unresolved = teacherItems.filter(it => !it.resolvedTeacherName);
+      if (unresolved.length === 1) {
+        if (teacherItems.length === 1 && pageTeachers.length === 1) {
+          unresolved[0].resolvedTeacherName = pageTeachers[0];
+        } else if (knownTeachers.length) {
+          // 排除已局部命中的教师后仅余唯一候选时，按集合排除法安全补齐（与外部顺序无关）
+          const remaining = knownTeachers.filter(name => !teacherItems.some(it => TeacherGuard.isSameTeacher(it.resolvedTeacherName, name)));
+          if (remaining.length === 1) unresolved[0].resolvedTeacherName = remaining[0];
+        }
+      }
 
       return items;
     }
