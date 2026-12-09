@@ -10,7 +10,7 @@
 2. *（可选）* 如需自动填写主观题，展开 **“AI 评语设置”**，选择服务商、按需调节思考强度并填入 `API Key`（可先点 **“测试生成”** 预览，首次跨域请求在油猴弹窗中选择允许即可）；未配置时所有主观题保持留空。
 3. 点击 **“开始评教”**，脚本将自动完成全部课程评教并弹出完成提示。
 
-<img width="2559" height="1459" alt="Screenshot" src="https://github.com/user-attachments/assets/00f7823c-0997-492c-a2b1-64798567283c" />
+![演示截图](https://github.com/user-attachments/assets/00f7823c-0997-492c-a2b1-64798567283c)
 
 ## 🤝 鸣谢
 
